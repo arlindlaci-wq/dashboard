@@ -15,7 +15,14 @@
   <div class="status" id="status"><span class="dot"></span><span id="status-text">Checking</span></div>
 </header>
 
+<nav class="tabs" role="tablist">
+  <button role="tab" data-tab="jira">Jira</button>
+  <button role="tab" data-tab="sheet">Assistance requests</button>
+  <button role="tab" data-tab="server">Server</button>
+</nav>
+
 <main>
+<div class="tab-panel" data-panel="jira">
   <!-- ===== Jira ===== -->
   <section class="section-head">
     <div>
@@ -82,8 +89,74 @@
     </section>
   </div>
 
+</div>
+
+<div class="tab-panel" data-panel="sheet">
+  <section class="section-head">
+    <div>
+      <h3>Assistance requests</h3>
+      <p class="meta" id="s-meta">loading…</p>
+    </div>
+    <div class="actions">
+      <select id="s-period" class="btn" aria-label="Period" hidden>
+        <option value="month">This month</option>
+        <option value="30">Last 30 days</option>
+        <option value="quarter">This quarter</option>
+        <option value="year">This year</option>
+        <option value="all">All time</option>
+      </select>
+      <a id="s-link" class="btn" href="#" target="_blank" rel="noopener" hidden>Open sheet</a>
+      <button id="s-refresh" class="btn">Refresh</button>
+    </div>
+  </section>
+
+  <section class="card notice" id="s-notice" hidden></section>
+
+  <div id="s-body" hidden>
+    <section class="grid">
+      <article class="card"><h2>Requests</h2><div class="value" id="s-total">–</div><p class="meta" id="s-total-meta">–</p></article>
+      <article class="card"><h2>Customers</h2><div class="value" id="s-customers">–</div><p class="meta">distinct customers</p></article>
+      <article class="card"><h2>P1 · Production down</h2><div class="value" id="s-p1">–</div><p class="meta" id="s-p1-meta">–</p></article>
+      <article class="card"><h2>No request owner</h2><div class="value" id="s-noowner">–</div><p class="meta" id="s-noowner-meta">–</p></article>
+    </section>
+
+    <section class="card wide" id="s-time-card">
+      <div class="row"><h2 id="s-time-title">Requests over time</h2><span class="meta">click a bar to filter</span></div>
+      <div id="s-time" class="days"></div>
+    </section>
+
+    <section class="two-col">
+      <article class="card"><h2>What's being requested</h2><div id="s-type" class="hbars"></div></article>
+      <article class="card"><h2>Urgency</h2><div id="s-urgency" class="hbars"></div></article>
+    </section>
+
+    <section class="three-col">
+      <article class="card"><h2>Top request owners</h2><div id="s-owner" class="hbars"></div></article>
+      <article class="card"><h2>Top submitters</h2><div id="s-submitter" class="hbars"></div></article>
+      <article class="card"><h2>Top customers</h2><div id="s-customer" class="hbars"></div></article>
+    </section>
+
+    <section class="card wide">
+      <div class="row">
+        <h2>Requests <span id="s-count" class="count"></span></h2>
+        <div class="actions">
+          <span id="s-chip" class="chip" hidden></span>
+          <input id="s-filter" type="search" placeholder="Search…" aria-label="Search requests">
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr id="s-thead"></tr></thead>
+          <tbody id="s-table"></tbody>
+        </table>
+      </div>
+      <p class="meta" id="s-more"></p>
+    </section>
+  </div>
+</div>
+
+<div class="tab-panel" data-panel="server">
   <!-- ===== VM ===== -->
-  <section class="section-head"><h3>Server</h3></section>
   <section class="grid">
     <article class="card">
       <h2>CPU</h2>
@@ -128,9 +201,12 @@
     <h2>System</h2>
     <dl id="details"></dl>
   </section>
+</div>
 </main>
 
 <script src="/static/app.js"></script>
 <script src="/static/jira.js"></script>
+<script src="/static/sheet.js"></script>
+<script src="/static/tabs.js"></script>
 </body>
 </html>

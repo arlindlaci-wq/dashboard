@@ -1,6 +1,10 @@
 # Dashboard
 
-A small web dashboard showing TH Jira tickets closed this month (Netherlands & Spain reporters), plus live stats from the host machine.
+A small web dashboard with three tabs:
+
+- **Jira**: TH tickets closed this month (Netherlands & Spain reporters)
+- **Assistance requests**: charts and a searchable list from the Google Sheet
+- **Server**: live stats from the host machine
 
 - **Backend:** Python + FastAPI (`app/main.py`), JSON API under `/api/*`
 - **Frontend:** plain HTML/CSS/JS (`app/static/`), no build step
@@ -35,6 +39,23 @@ A small web dashboard showing TH Jira tickets closed this month (Netherlands & S
 
 The query is in `app/jira.py` (`DEFAULT_JQL`). To use a different one without changing code, set `JIRA_JQL` in `.env`.
 Results are cached for 5 minutes (`JIRA_CACHE_SECONDS`). The **Refresh** button on the page skips the cache.
+
+## Connect the Google Sheet
+
+The sheet is loaded **by the viewer's browser**, not by the VM, because company policy only allows
+Apps Script web apps for signed-in Nutanix accounts. So anyone who opens the dashboard in a browser
+signed in to Nutanix Google sees the data (they don't need access to the sheet itself).
+
+1. In the sheet: **Extensions → Apps Script**, paste `apps-script/Code.gs`, save.
+2. **Deploy → New deployment → Web app**: *Execute as* **Me**, *Who has access* **Anyone within Nutanix Inc**.
+3. Copy the `/exec` URL into `.env`:
+   ```
+   GSHEET_URL=https://script.google.com/macros/s/.../exec
+   GSHEET_LINK=https://docs.google.com/spreadsheets/d/.../edit
+   ```
+4. `docker compose up -d`
+
+After editing the script, use **Deploy → Manage deployments → Edit → Version: New version** to keep the same URL.
 
 ## Update after new code is pushed
 

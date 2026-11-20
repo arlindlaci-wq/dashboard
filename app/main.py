@@ -104,3 +104,12 @@ def jira_summary(refresh: bool = False):
         return {"configured": True, **jira.summary(force=refresh)}
     except JiraError as e:
         return JSONResponse({"configured": True, "error": str(e)}, status_code=502)
+
+
+@app.get("/api/config")
+def config():
+    """Non-secret settings the page needs (the sheet is loaded by the browser)."""
+    return {
+        "gsheet_url": os.getenv("GSHEET_URL", ""),    # Apps Script /exec URL
+        "gsheet_link": os.getenv("GSHEET_LINK", ""),  # link to open the sheet itself
+    }
