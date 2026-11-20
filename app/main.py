@@ -1,0 +1,92 @@
+"""Dashboard backend: serves the web page and a small JSON API."""
+import os
+import platform
+import shutil
+import socket
+import time
+from datetime import datetime, timezone
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+APP_NAME = os.getenv("APP_NAME", "Dashboard")
+STARTED = time.time()
+STATIC = os.path.join(os.path.dirname(__file__), "static")
+
+app = FastAPI(title=APP_NAME)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+def _meminfo():
+    info = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                key, val = line.split(":", 1)
+                info[key] = int(val.split()[0]) * 1024  # kB -> bytes
+    except OSError:
+        return None
+    total, avail = info.get("MemTotal"), info.get("MemAvailable")
+    if not total or avail is None:
+        return None
+    return {"total": total, "used": total - avail}
+
+
+def _uptime():
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except OSError:
+        return None
+
+
+def _cpu_times():
+    with open("/proc/stat") as f:
+        parts = [int(x) for x in f.readline().split()[1:]]
+    idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+    return idle, sum(parts)
+
+
+def _cpu_percent(interval=0.2):
+    try:
+        i1, t1 = _cpu_times()
+        time.sleep(interval)
+        i2, t2 = _cpu_times()
+    except OSError:
+        return None
+    dt = t2 - t1
+    return round(100 * (1 - (i2 - i1) / dt), 1) if dt else 0.0
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(STATIC, "index.html"))
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "time": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/system")
+def system():
+    disk = shutil.disk_usage("/")
+    try:
+        load = os.getloadavg()
+    except OSError:
+        load = None
+    return {
+        "app": APP_NAME,
+        "hostname": os.getenv("HOST_NAME") or socket.gethostname(),
+        "os": platform.platform(),
+        "python": platform.python_version(),
+        "cpus": os.cpu_count(),
+        "cpu_percent": _cpu_percent(),
+        "load": load,
+        "memory": _meminfo(),
+        "disk": {"total": disk.total, "used": disk.used},
+        "host_uptime_s": _uptime(),
+        "app_uptime_s": round(time.time() - STARTED),
+        "time": datetime.now(timezone.utc).isoformat(),
+    }

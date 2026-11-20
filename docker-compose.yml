@@ -1,0 +1,12 @@
+services:
+  dashboard:
+    build: .
+    container_name: dashboard
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - HOST_NAME=${HOST_NAME:-}
