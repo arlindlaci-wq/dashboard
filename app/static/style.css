@@ -10,6 +10,8 @@
   --ok: #1f9d55;
   --warn: #d97706;
   --bad: #d64545;
+  --r0: #2f6fde;
+  --r1: #e0832f;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -21,6 +23,8 @@
     --track: #262c34;
     --accent: #5b93f0;
     --accent-soft: rgba(91, 147, 240, 0.18);
+    --r0: #5b93f0;
+    --r1: #f0a050;
   }
 }
 * { box-sizing: border-box; }
@@ -61,3 +65,54 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; margi
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .placeholder { border-style: dashed; }
+
+/* ---- sections ---- */
+.section-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+.section-head h3 { margin: 0; font-size: 1.15rem; }
+.actions { display: flex; gap: 8px; }
+.btn {
+  font: inherit; font-size: .85rem; color: var(--text); text-decoration: none; cursor: pointer;
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
+}
+.btn:hover { border-color: var(--accent); }
+.btn:disabled { opacity: .6; cursor: progress; }
+.notice { border-color: var(--warn); }
+.notice.bad { border-color: var(--bad); }
+.notice code { background: var(--track); padding: 1px 5px; border-radius: 4px; }
+#jira-body { display: grid; gap: 16px; }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+.swatch.r0 { background: var(--r0); } .swatch.r1 { background: var(--r1); } .swatch.r2 { background: var(--muted); }
+.legend { display: flex; gap: 12px; font-size: .8rem; color: var(--muted); }
+.two-col { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }
+@media (max-width: 800px) { .two-col { grid-template-columns: 1fr; } }
+
+/* ---- per-day stacked bars ---- */
+.days { display: flex; align-items: flex-end; gap: 3px; height: 180px; margin-top: 12px; padding-bottom: 20px; position: relative; }
+.day { flex: 1; display: flex; flex-direction: column-reverse; height: 100%; position: relative; min-width: 0; }
+.day .seg { width: 100%; }
+.day .seg.r0 { background: var(--r0); } .day .seg.r1 { background: var(--r1); } .day .seg.r2 { background: var(--muted); }
+.day .seg:last-child { border-radius: 3px 3px 0 0; }
+.day .lbl { position: absolute; bottom: -20px; left: 50%; transform: translateX(-50%); font-size: .7rem; color: var(--muted); }
+.day.today .lbl { color: var(--text); font-weight: 600; }
+.day:hover .seg { filter: brightness(1.15); }
+.empty { color: var(--muted); font-size: .9rem; margin: 24px 0; }
+
+/* ---- assignee bars ---- */
+.hbars { display: grid; gap: 8px; margin-top: 8px; max-height: 260px; overflow-y: auto; }
+.hbar { display: grid; grid-template-columns: minmax(0, 1fr) 2.5em; gap: 2px 10px; font-size: .85rem; }
+.hbar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hbar .n { text-align: right; font-variant-numeric: tabular-nums; }
+.hbar .track { grid-column: 1 / -1; height: 6px; background: var(--track); border-radius: 3px; overflow: hidden; }
+.hbar .fill { height: 100%; background: var(--accent); border-radius: 3px; }
+
+/* ---- table ---- */
+#j-filter { font: inherit; font-size: .85rem; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; width: 200px; max-width: 100%; }
+.table-wrap { overflow-x: auto; margin-top: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+th { text-align: left; font-weight: 600; color: var(--muted); font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td a { color: var(--accent); text-decoration: none; font-weight: 600; white-space: nowrap; }
+td a:hover { text-decoration: underline; }
+td.nowrap { white-space: nowrap; }

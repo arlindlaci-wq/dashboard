@@ -7,14 +7,18 @@ import time
 from datetime import datetime, timezone
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+
+from app.jira import Jira, JiraError
 
 APP_NAME = os.getenv("APP_NAME", "Dashboard")
 STARTED = time.time()
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 app = FastAPI(title=APP_NAME)
+jira = Jira()
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
@@ -90,3 +94,13 @@ def system():
         "app_uptime_s": round(time.time() - STARTED),
         "time": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@app.get("/api/jira")
+def jira_summary(refresh: bool = False):
+    if not jira.configured:
+        return JSONResponse({"configured": False}, status_code=200)
+    try:
+        return {"configured": True, **jira.summary(force=refresh)}
+    except JiraError as e:
+        return JSONResponse({"configured": True, "error": str(e)}, status_code=502)

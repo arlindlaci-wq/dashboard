@@ -16,6 +16,74 @@
 </header>
 
 <main>
+  <!-- ===== Jira ===== -->
+  <section class="section-head">
+    <div>
+      <h3>TH tickets closed this month</h3>
+      <p class="meta">Netherlands &amp; Spain reporters · <span id="jira-updated">loading…</span></p>
+    </div>
+    <div class="actions">
+      <a id="jira-link" class="btn" href="#" target="_blank" rel="noopener">Open in Jira</a>
+      <button id="jira-refresh" class="btn">Refresh</button>
+    </div>
+  </section>
+
+  <section class="card notice" id="jira-notice" hidden></section>
+
+  <div id="jira-body">
+    <section class="grid">
+      <article class="card">
+        <h2>Closed</h2>
+        <div class="value" id="j-total">–</div>
+        <p class="meta">tickets this month</p>
+      </article>
+      <article class="card">
+        <h2><span class="swatch r0"></span>Netherlands</h2>
+        <div class="value" id="j-nl">–</div>
+        <p class="meta" id="j-nl-pct">–</p>
+      </article>
+      <article class="card">
+        <h2><span class="swatch r1"></span>Spain</h2>
+        <div class="value" id="j-es">–</div>
+        <p class="meta" id="j-es-pct">–</p>
+      </article>
+      <article class="card">
+        <h2>Avg. time to resolve</h2>
+        <div class="value" id="j-avg">–</div>
+        <p class="meta" id="j-median">–</p>
+      </article>
+    </section>
+
+    <section class="two-col">
+      <article class="card">
+        <div class="row">
+          <h2>Closed per day</h2>
+          <span class="legend"><span><span class="swatch r0"></span>Netherlands</span><span><span class="swatch r1"></span>Spain</span></span>
+        </div>
+        <div id="j-days" class="days"></div>
+      </article>
+      <article class="card">
+        <h2>By assignee</h2>
+        <div id="j-assignees" class="hbars"></div>
+      </article>
+    </section>
+
+    <section class="card wide">
+      <div class="row">
+        <h2>Tickets</h2>
+        <input id="j-filter" type="search" placeholder="Filter…" aria-label="Filter tickets">
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Summary</th><th>Region</th><th>Assignee</th><th>Resolved</th><th class="num">Took</th></tr></thead>
+          <tbody id="j-table"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- ===== VM ===== -->
+  <section class="section-head"><h3>Server</h3></section>
   <section class="grid">
     <article class="card">
       <h2>CPU</h2>
@@ -60,13 +128,9 @@
     <h2>System</h2>
     <dl id="details"></dl>
   </section>
-
-  <section class="card wide placeholder">
-    <h2>Jira</h2>
-    <p class="meta">Not connected yet. Jira widgets will appear here.</p>
-  </section>
 </main>
 
 <script src="/static/app.js"></script>
+<script src="/static/jira.js"></script>
 </body>
 </html>

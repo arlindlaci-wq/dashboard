@@ -1,6 +1,6 @@
 # Dashboard
 
-A small web dashboard. It shows live stats from the host machine (CPU, memory, disk, uptime). Jira widgets come later.
+A small web dashboard showing TH Jira tickets closed this month (Netherlands & Spain reporters), plus live stats from the host machine.
 
 - **Backend:** Python + FastAPI (`app/main.py`), JSON API under `/api/*`
 - **Frontend:** plain HTML/CSS/JS (`app/static/`), no build step
@@ -23,6 +23,19 @@ A small web dashboard. It shows live stats from the host machine (CPU, memory, d
    ```
 4. Open `http://<vm-ip>:8080` in a browser.
 
+## Connect Jira
+
+1. In Jira, create a **Personal Access Token**: click your avatar → **Profile** → **Personal Access Tokens** → **Create token**.
+2. On the VM, put it in `.env`:
+   ```
+   JIRA_URL=https://jira.nutanix.com
+   JIRA_TOKEN=<your token>
+   ```
+3. Apply it: `docker compose up -d`
+
+The query is in `app/jira.py` (`DEFAULT_JQL`). To use a different one without changing code, set `JIRA_JQL` in `.env`.
+Results are cached for 5 minutes (`JIRA_CACHE_SECONDS`). The **Refresh** button on the page skips the cache.
+
 ## Update after new code is pushed
 
 ```bash
@@ -44,3 +57,4 @@ curl localhost:8080/api/health # quick check
 |---------------|--------------------------------------|
 | `/api/health` | `{"status": "ok"}`                   |
 | `/api/system` | CPU, memory, disk, uptime, host info |
+| `/api/jira`   | Ticket counts, per-day / per-assignee breakdown, ticket list (`?refresh=true` skips cache) |
