@@ -2,20 +2,15 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const DAY = 864e5;
-  const SIGNALS = ["esc", "p1", "aged", "low"];
-  const DEFAULT_W = { esc: 3, p1: 2, aged: 1, low: 2 };
-  const MAX_ROWS = 150;
-
+  const maxOf = (arr, init = 0) => { let m = init; for (const v of arr) if (v > m) m = v; return m; };
   const store = {
     get(k, d) { try { const v = localStorage.getItem(`heat.${k}`); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(`heat.${k}`, JSON.stringify(v)); } catch (e) {} },
   };
-
-  let cfg = null;
-  let DB = null;        // parsed data
-  let view = null;      // last computed result
-  let weights = { ...DEFAULT_W, ...store.get("weights", {}) };
+  const MIN_T = new Date(2000, 0, 1).getTime(), MAX_T = new Date(2100, 0, 1).getTime();
+  const DEFAULT_POINTS = { esc: 5, p1: 3, aged: 2, low: 2, lowsev: 1 };
+  let points = { ...DEFAULT_POINTS, ...store.get("points", {}) };
+  let cfg = null, DB = null;
 
   // ---------------- loading ----------------
   function loadJsonp(url) {
@@ -24,8 +19,7 @@
       const s = document.createElement("script");
       let done = false;
       const finish = (fn, v) => { if (done) return; done = true; clearTimeout(t); delete window[cb]; s.remove(); fn(v); };
-      const t = setTimeout(() => finish(reject, new Error("timeout")), 90000);
-      // The script may send the data as a JSON string: JSON.parse is far faster than evaluating a huge JS literal
+      const t = setTimeout(() => finish(reject, new Error("timeout")), 180000);
       window[cb] = (d) => {
         if (typeof d === "string") { try { d = JSON.parse(d); } catch (e) { return finish(reject, new Error("Bad data from the sheet")); } }
         finish(resolve, d);
@@ -45,28 +39,29 @@
   async function load() {
     const btn = $("h-refresh");
     btn.disabled = true;
-    $("h-meta").textContent = "Loading data from Google Sheets…";
+    $("h-meta").textContent = "Loading data from Google Sheets… (large sheets can take up to a minute)";
     try {
       if (!cfg) cfg = await (await fetch("/api/config", { cache: "no-store" })).json();
       if (cfg.heat_gsheet_link) { $("h-link").href = cfg.heat_gsheet_link; $("h-link").hidden = false; }
       if (!cfg.heat_gsheet_url) {
         $("h-meta").textContent = "Not connected";
-        notice(`The data sheet isn't connected yet. On the VM, set <code>HEAT_GSHEET_URL</code> in <code>~/dashboard/.env</code> ` +
-          `to the Apps Script <code>/exec</code> URL, then run <code>docker compose up -d</code>.`);
+        notice(`The data sheet isn't connected yet. On the server, set <code>HEAT_GSHEET_URL</code> in <code>~/dashboard/.env</code> ` +
+          `to the Apps Script <code>/exec</code> URL and restart.`);
         return;
       }
       const d = await loadJsonp(cfg.heat_gsheet_url);
       if (d.error) throw new Error(d.error);
       DB = parse(d);
       $("h-notice").hidden = true;
-      fillRegions();
-      $("h-body").hidden = false;
+      if (DB.warnings.length) notice(DB.warnings.map(esc).join("<br>"));
+      fillFilters();
       $("h-meta").textContent =
         `${DB.esc.length.toLocaleString()} escalation events · ${DB.cases.length.toLocaleString()} cases · ` +
-        `${DB.surveys.length.toLocaleString()} surveys · data up to ${fmtDate(DB.maxDate)} · loaded ${new Date().toLocaleTimeString()}`;
-      if (DB.warnings.length) notice(DB.warnings.map(esc).join("<br>"));
-      recompute();
+        `${DB.surveys.length.toLocaleString()} surveys · ${monthLabel(DB.months[0])} – ${monthLabel(DB.months[DB.months.length - 1])} · ` +
+        `loaded ${new Date().toLocaleTimeString()}`;
+      renderAll();
     } catch (e) {
+      console.error(e);
       $("h-meta").textContent = "Couldn't load";
       if (e.message === "signin" || e.message === "timeout") {
         notice(`<strong>Couldn't load the sheet.</strong> Your browser needs to be signed in to your <strong>Nutanix Google account</strong>. ` +
@@ -80,10 +75,10 @@
   }
 
   // ---------------- parsing ----------------
-  function col(headers, re, exclude) {
-    const i = headers.findIndex((h) => re.test(h || "") && !(exclude && exclude.test(h)));
-    return i;
-  }
+  const col = (headers, re, not) => headers.findIndex((h) => re.test(h || "") && !(not && not.test(h)));
+  const num = (v) => { const n = parseFloat(String(v ?? "").replace(/,/g, "")); return isNaN(n) ? null : n; };
+  const keyOf = (name) => String(name || "").toLowerCase().replace(/[\s.,]+/g, " ").trim();
+  const clean = (v) => { const s = String(v ?? "").trim(); return s && s !== "0" && s !== "-" ? s : ""; };
 
   function dateParser(samples) {
     let dmy = false;
@@ -94,33 +89,33 @@
     }
     return (v) => {
       if (!v) return null;
-      let m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?/.exec(v);
-      if (m) return new Date(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime();
-      m = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?)?/.exec(v);
-      if (!m) { const t = Date.parse(v); return isNaN(t) ? null : t; }
-      const [mo, da] = dmy ? [m[2], m[1]] : [m[1], m[2]];
-      let h = +(m[4] || 0);
-      if (m[6]) { const pm = /p/i.test(m[6]); if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12; }
-      return new Date(+m[3], mo - 1, +da, h, +(m[5] || 0)).getTime();
+      let t = null, m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?/.exec(v);
+      if (m) t = new Date(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime();
+      else if ((m = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?)?/.exec(v))) {
+        const [mo, da] = dmy ? [m[2], m[1]] : [m[1], m[2]];
+        let h = +(m[4] || 0);
+        if (m[6]) { const pm = /p/i.test(m[6]); if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12; }
+        t = new Date(+m[3], mo - 1, +da, h, +(m[5] || 0)).getTime();
+      }
+      // only accept plausible dates (a stray number in a date column must not create a year-50000 row)
+      return t != null && t >= MIN_T && t < MAX_T ? t : null;
     };
   }
 
-  const num = (v) => { const n = parseFloat(String(v ?? "").replace(/,/g, "")); return isNaN(n) ? null : n; };
-  const keyOf = (name) => String(name || "").toLowerCase().replace(/[\s.,]+/g, " ").trim();
+  const monthKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+  const monthLabel = (k) => { if (!k) return "–"; const [y, m] = k.split("-"); return new Date(+y, m - 1, 1).toLocaleDateString(undefined, { month: "short", year: "2-digit" }); };
 
   function parse(d) {
     const T = d.tabs || {};
     const warnings = [];
-    const need = (tab, label) => { if (!T[tab] || !T[tab].headers) throw new Error(`Tab “${label}” missing in the sheet data`); return T[tab]; };
-    const E = need("escalations", "Escalations Events"), C = need("cases", "Initial Priority"), S = need("surveys", "Surveys");
-    const names = new Map();     // key -> display name
-    const acctRegion = new Map(); // key -> region
-    const subRegion = new Map();  // subregion -> region
-    const nameOf = (raw) => {
-      const k = keyOf(raw);
-      if (k && !names.has(k)) names.set(k, String(raw).trim());
-      return k;
+    const need = (tab, label) => {
+      if (!T[tab] || T[tab].error || !T[tab].headers) throw new Error(`Tab “${label}”: ${(T[tab] && T[tab].error) || "missing"}`);
+      return T[tab];
     };
+    const E = need("escalations", "Escalations Events"), C = need("cases", "Initial Priority"), S = need("surveys", "Surveys");
+    const names = new Map(), acctRegion = new Map(), acctSub = new Map(), subRegion = new Map();
+    const nameOf = (raw) => { const k = keyOf(raw); if (k && !names.has(k)) names.set(k, String(raw).trim()); return k; };
+    let skipped = { esc: 0, cases: 0, surveys: 0 };
 
     // Escalations
     const eh = E.headers;
@@ -130,15 +125,38 @@
       owner: col(eh, /^case owner$/i), ownerRegion: col(eh, /owner region/i),
     };
     if (ei.acct < 0) throw new Error("Escalations tab: no “Account Name” column");
-    const ep = dateParser(E.rows.slice(0, 300).map((r) => r[ei.when >= 0 ? ei.when : ei.created]));
+    const ewhen = ei.when >= 0 ? ei.when : ei.created;
+    const ep = dateParser(E.rows.slice(0, 300).map((r) => r[ewhen]));
     const esc = [];
     for (const r of E.rows) {
-      const acct = nameOf(r[ei.acct]); if (!acct) continue;
-      const t = ep(r[ei.when >= 0 ? ei.when : ei.created]) ?? ep(r[ei.created]);
-      if (t == null) continue;
-      const region = (r[ei.region] || "").trim(), sub = (r[ei.sub] || "").trim();
-      if (region) { acctRegion.set(acct, region); if (sub && sub !== "0") subRegion.set(sub, region); }
-      esc.push({ acct, t, case: r[ei.case] || "", owner: r[ei.owner] || "", sub });
+      const acct = nameOf(r[ei.acct]); const t = ep(r[ewhen]) ?? (ei.created >= 0 ? ep(r[ei.created]) : null);
+      if (!acct || t == null) { skipped.esc++; continue; }
+      const region = clean(r[ei.region]), sub = clean(r[ei.sub]);
+      if (region) acctRegion.set(acct, region);
+      if (sub) { acctSub.set(acct, sub); if (region) subRegion.set(sub, region); }
+      esc.push({ acct, t, case: String(r[ei.case] || ""), owner: clean(r[ei.owner]) || "Unassigned",
+        ownerRegion: clean(r[ei.ownerRegion]) || "Unknown", sub });
+    }
+
+    // Cases
+    const ch = C.headers;
+    const ci = {
+      acct: col(ch, /account name/i), opened: col(ch, /opened|created/i), age: col(ch, /^age/i),
+      prio: col(ch, /priority/i), sub: col(ch, /subregion/i), case: col(ch, /case number/i),
+    };
+    if (ci.acct < 0) throw new Error("Initial Priority tab: no “Account Name” column");
+    if (ci.age < 0) warnings.push("Initial Priority tab: no “Age” column, so aged cases can't be counted.");
+    const cp = dateParser(C.rows.slice(0, 300).map((r) => r[ci.opened]));
+    const cases = [];
+    for (const r of C.rows) {
+      const acct = nameOf(r[ci.acct]); const t = cp(r[ci.opened]);
+      if (!acct || t == null) { skipped.cases++; continue; }
+      const pm = /P\s*([1-4])/i.exec(r[ci.prio] || "");
+      const sub = clean(r[ci.sub]);
+      if (sub && !acctSub.has(acct)) acctSub.set(acct, sub);
+      cases.push({ acct, t, case: String(r[ci.case] || ""), prio: pm ? +pm[1] : 0,
+        priority: pm ? `P${pm[1]}` : (clean(r[ci.prio]) || "Not set"), prioText: r[ci.prio] || "",
+        ageH: ci.age >= 0 ? num(r[ci.age]) : null, sub });
     }
 
     // Surveys
@@ -153,336 +171,444 @@
     const sp = dateParser(S.rows.slice(0, 300).map((r) => r[si.when]));
     const surveys = [];
     for (const r of S.rows) {
-      const acct = nameOf(r[si.acct]); if (!acct) continue;
-      const t = sp(r[si.when]); if (t == null) continue;
+      const acct = nameOf(r[si.acct]); const t = sp(r[si.when]);
       const scores = scoreCols.map((i) => [sh[i], num(r[i])]).filter(([, v]) => v != null);
-      if (!scores.length) continue;
-      const region = (r[si.region] || "").trim();
+      if (!acct || t == null || !scores.length) { skipped.surveys++; continue; }
+      const region = clean(r[si.region]);
       if (region && !acctRegion.has(acct)) acctRegion.set(acct, region);
-      surveys.push({
-        acct, t, case: r[si.case] || "", survey: r[si.survey] || "",
-        min: Math.min(...scores.map(([, v]) => v)), scores,
-        csat: si.csat >= 0 ? num(r[si.csat]) : null, comment: si.comment >= 0 ? r[si.comment] : "",
-      });
+      let min = Infinity; for (const [, v] of scores) if (v < min) min = v;
+      surveys.push({ acct, t, case: String(r[si.case] || ""), survey: r[si.survey] || "", min, scores,
+        csat: si.csat >= 0 ? num(r[si.csat]) : null, comment: si.comment >= 0 ? r[si.comment] : "" });
     }
 
-    // Cases
-    const ch = C.headers;
-    const ci = {
-      acct: col(ch, /account name/i), opened: col(ch, /opened|created/i), age: col(ch, /^age/i),
-      prio: col(ch, /priority/i), sub: col(ch, /subregion/i), case: col(ch, /case number/i),
-    };
-    if (ci.acct < 0) throw new Error("Initial Priority tab: no “Account Name” column");
-    if (ci.age < 0) warnings.push("Initial Priority tab: no “Age” column, so aged cases can't be counted.");
-    const cp = dateParser(C.rows.slice(0, 300).map((r) => r[ci.opened]));
-    const cases = [];
-    for (const r of C.rows) {
-      const acct = nameOf(r[ci.acct]); if (!acct) continue;
-      const t = cp(r[ci.opened]); if (t == null) continue;
-      const pm = /P\s*([1-4])/i.exec(r[ci.prio] || "");
-      cases.push({
-        acct, t, case: r[ci.case] || "", prio: pm ? +pm[1] : 0, prioText: r[ci.prio] || "",
-        ageH: ci.age >= 0 ? num(r[ci.age]) : null, sub: (r[ci.sub] || "").trim(),
-      });
+    // Derive region/subregion/month once per record
+    const all = [esc, cases, surveys];
+    let minT = Infinity, maxT = -Infinity;
+    for (const list of all) for (const x of list) {
+      x.subregion = x.sub || acctSub.get(x.acct) || "Unknown";
+      x.region = acctRegion.get(x.acct) || subRegion.get(x.subregion) || "Unknown";
+      x.account = names.get(x.acct);
+      x.month = monthKey(x.t);
+      if (x.t < minT) minT = x.t;
+      if (x.t > maxT) maxT = x.t;
     }
-    // Region for accounts only seen in cases: derive from their subregion
-    for (const c of cases) {
-      if (!acctRegion.has(c.acct) && subRegion.has(c.sub)) acctRegion.set(c.acct, subRegion.get(c.sub));
+    if (!isFinite(maxT)) throw new Error("No rows with a readable date in any tab");
+    for (const [k, n] of Object.entries(skipped)) {
+      if (n) warnings.push(`${n.toLocaleString()} ${k === "esc" ? "escalation" : k === "cases" ? "case" : "survey"} rows skipped (no account name or no readable date).`);
     }
-    const escalatedCases = new Set(esc.map((e) => String(e.case)));
-    // plain loop: Math.max(...bigArray) overflows the call stack on large sheets
-    let maxDate = -Infinity, minDate = Infinity;
-    for (const list of [esc, cases, surveys]) for (const x of list) {
-      if (x.t > maxDate) maxDate = x.t;
-      if (x.t < minDate) minDate = x.t;
-    }
-    if (!isFinite(maxDate)) throw new Error("No rows with a readable date in any tab");
-    return { esc, cases, surveys, names, acctRegion, escalatedCases, maxDate, minDate, warnings };
+    const months = [];
+    for (let d = new Date(new Date(minT).getFullYear(), new Date(minT).getMonth(), 1); d.getTime() <= maxT; d.setMonth(d.getMonth() + 1)) months.push(monthKey(d.getTime()));
+    return { esc, cases, surveys, names, months, maxT, escalatedCases: new Set(esc.map((e) => e.case)), warnings };
   }
 
-  // ---------------- scoring ----------------
-  function settings() {
+  // ---------------- shared filters ----------------
+  function filters() {
     return {
-      period: $("h-period").value,
-      region: $("h-region").value,
-      agedH: Math.max(1, +$("h-aged").value || 30) * 24,
-      low: +$("h-low").value,
-      mode: $("h-mode").value,
+      from: $("f-from").value, to: $("f-to").value, region: $("f-region").value,
+      agedH: Math.max(1, +$("f-aged").value || 30) * 24, low: +$("f-low").value,
     };
   }
+  const inScope = (x, f) => x.month >= f.from && x.month <= f.to && (!f.region || x.region === f.region);
+  const isAged = (c, f) => c.ageH != null && c.ageH >= f.agedH;
 
-  function range(period, shift = 0) {
-    const end = new Date(DB.maxDate); end.setHours(23, 59, 59, 999);
-    if (period === "all") return { from: DB.minDate, to: end.getTime() };
-    const len = +period * DAY;
-    const to = end.getTime() - shift * len;
-    return { from: to - len, to };
+  function fillFilters() {
+    const saved = store.get("filters", {});
+    const opts = DB.months.map((m) => `<option value="${m}">${monthLabel(m)}</option>`).join("");
+    $("f-from").innerHTML = opts; $("f-to").innerHTML = opts;
+    $("f-from").value = DB.months.includes(saved.from) ? saved.from : DB.months[0];
+    $("f-to").value = DB.months[DB.months.length - 1];
+    const regions = new Set();
+    for (const list of [DB.esc, DB.cases, DB.surveys]) for (const x of list) regions.add(x.region);
+    const sorted = [...regions].sort();
+    $("f-region").innerHTML = `<option value="">All regions</option>` + sorted.map((r) => `<option>${esc(r)}</option>`).join("");
+    $("f-region").value = sorted.includes(saved.region) ? saved.region : "";
+    if (saved.aged) $("f-aged").value = saved.aged;
+    if (saved.low != null) $("f-low").value = saved.low;
   }
 
-  function aggregate({ from, to }, st) {
-    const inR = (x) => x.t >= from && x.t <= to && (!st.region || (DB.acctRegion.get(x.acct) || "Unknown") === st.region);
-    const A = new Map();
-    const get = (k) => {
-      if (!A.has(k)) A.set(k, { key: k, escCases: new Set(), escEvents: 0, p1: 0, aged: 0, low: 0, cases: 0, surveys: 0, csatSum: 0, csatN: 0 });
-      return A.get(k);
-    };
-    for (const e of DB.esc) if (inR(e)) { const a = get(e.acct); a.escEvents++; a.escCases.add(String(e.case)); }
-    for (const c of DB.cases) if (inR(c)) {
-      const a = get(c.acct); a.cases++;
-      if (c.prio === 1) a.p1++;
-      if (c.ageH != null && c.ageH >= st.agedH) a.aged++;
+  // ---------------- explorers (Escalations / Cases / Surveys) ----------------
+  const PRIO_COLORS = { P1: "var(--sig-esc)", P2: "var(--sig-p1)", P3: "var(--accent)", P4: "var(--muted)" };
+  const BAND_COLORS = { "Low (≤ threshold)": "var(--sig-esc)", Passive: "var(--sig-low)", Promoter: "var(--ok)" };
+  const PALETTE = ["#2f6fde", "#e0832f", "#1f9d55", "#7c5cd6", "#d64545", "#0e9aa7", "#b7791f", "#c2410c", "#6b7280"];
+
+  const band = (s, f) => (s.min <= f.low ? "Low (≤ threshold)" : s.min <= 8 ? "Passive" : "Promoter");
+
+  const EXPLORERS = {
+    esc: {
+      data: () => DB.esc,
+      measures: {
+        cases: { label: "Escalated cases (distinct)", init: () => new Set(), add: (a, x) => a.add(x.case), val: (a) => a.size },
+        events: { label: "Escalation events", init: () => ({ n: 0 }), add: (a) => a.n++, val: (a) => a.n },
+      },
+      fields: { account: "Account", subregion: "Subregion", region: "Region", owner: "Case owner", ownerRegion: "Case owner region", month: "Month" },
+      def: { measure: "cases", group: "account", split: "month" },
+      kpis: (rows) => {
+        const cases = new Set(rows.map((x) => x.case)).size, accts = new Set(rows.map((x) => x.acct)).size;
+        const months = new Set(rows.map((x) => x.month)).size || 1;
+        return [["Escalated cases", cases.toLocaleString(), "distinct case numbers"], ["Escalation events", rows.length.toLocaleString(), `${(rows.length / (cases || 1)).toFixed(2)} per case`],
+          ["Accounts", accts.toLocaleString(), "with at least one escalation"], ["Per month", Math.round(cases / months).toLocaleString(), "escalated cases, average"]];
+      },
+    },
+    cases: {
+      data: () => DB.cases,
+      measures: {
+        cases: { label: "Cases opened", init: () => ({ n: 0 }), add: (a) => a.n++, val: (a) => a.n },
+        p1: { label: "P1 cases", filter: (x) => x.prio === 1, init: () => ({ n: 0 }), add: (a) => a.n++, val: (a) => a.n },
+        aged: { label: "Aged cases", filter: (x, f) => isAged(x, f), init: () => ({ n: 0 }), add: (a) => a.n++, val: (a) => a.n },
+      },
+      fields: { account: "Account", subregion: "Subregion", region: "Region", priority: "Initial priority", month: "Month" },
+      def: { measure: "cases", group: "subregion", split: "priority" },
+      kpis: (rows, f) => {
+        let p1 = 0, p2 = 0, aged = 0;
+        for (const x of rows) { if (x.prio === 1) p1++; if (x.prio === 2) p2++; if (isAged(x, f)) aged++; }
+        const pct = (n) => (rows.length ? `${Math.round((100 * n) / rows.length)}% of cases` : "–");
+        return [["Cases opened", rows.length.toLocaleString(), `${new Set(rows.map((x) => x.acct)).size.toLocaleString()} accounts`],
+          ["P1 cases", p1.toLocaleString(), pct(p1)], ["Aged cases", aged.toLocaleString(), `${pct(aged)} · ≥ ${$("f-aged").value} days`],
+          ["P2 cases", p2.toLocaleString(), pct(p2)]];
+      },
+    },
+    surveys: {
+      data: () => DB.surveys,
+      measures: {
+        low: { label: "Low surveys", filter: (x, f) => x.min <= f.low, init: () => ({ n: 0 }), add: (a) => a.n++, val: (a) => a.n },
+        surveys: { label: "All surveys", init: () => ({ n: 0 }), add: (a) => a.n++, val: (a) => a.n },
+        avg: { label: "Average lowest score", init: () => ({ s: 0, n: 0 }), add: (a, x) => { a.s += x.min; a.n++; }, val: (a) => (a.n ? a.s / a.n : null), avg: true },
+      },
+      fields: { account: "Account", subregion: "Subregion", region: "Region", band: "Score band", month: "Month" },
+      def: { measure: "low", group: "account", split: "band" },
+      kpis: (rows, f) => {
+        const lowRows = rows.filter((x) => x.min <= f.low);
+        let cs = 0, cn = 0; for (const x of rows) if (x.csat != null) { cs += x.csat; cn++; }
+        return [["Surveys", rows.length.toLocaleString(), `${new Set(rows.map((x) => x.acct)).size.toLocaleString()} accounts`],
+          ["Low surveys", lowRows.length.toLocaleString(), rows.length ? `${Math.round((100 * lowRows.length) / rows.length)}% scored ≤ ${f.low}` : "–"],
+          ["Avg CSAT", cn ? (cs / cn).toFixed(2) : "–", "Customer Satisfaction, 0–10"],
+          ["Accounts with low surveys", new Set(lowRows.map((x) => x.acct)).size.toLocaleString(), ""]];
+      },
+    },
+  };
+
+  function fieldVal(x, field, f) {
+    if (field === "band") return band(x, f);
+    return x[field] || "Unknown";
+  }
+  function splitOrder(field, values, totals) {
+    if (field === "month" || field === "priority") return [...values].sort();
+    if (field === "band") return ["Low (≤ threshold)", "Passive", "Promoter"].filter((v) => values.has(v));
+    return [...values].sort((a, b) => (totals.get(b) || 0) - (totals.get(a) || 0));
+  }
+  function splitColor(field, v, i) {
+    if (field === "priority") return PRIO_COLORS[v] || "var(--muted)";
+    if (field === "band") return BAND_COLORS[v];
+    return PALETTE[i % PALETTE.length];
+  }
+  const splitLabel = (field, v) => (field === "month" ? monthLabel(v) : v);
+
+  function setupExplorer(name) {
+    const X = EXPLORERS[name];
+    const panel = document.querySelector(`[data-panel="${name}"]`);
+    panel.append($("explorer").content.cloneNode(true));
+    const q = (k) => panel.querySelector(`[data-x="${k}"]`);
+    const saved = store.get(`x.${name}`, {});
+    q("measure").innerHTML = Object.entries(X.measures).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join("");
+    q("group").innerHTML = Object.entries(X.fields).filter(([k]) => k !== "month").map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+    q("split").innerHTML = `<option value="">Nothing</option>` + Object.entries(X.fields).map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+    q("measure").value = X.measures[saved.measure] ? saved.measure : X.def.measure;
+    q("group").value = X.fields[saved.group] && saved.group !== "month" ? saved.group : X.def.group;
+    q("split").value = saved.split != null && (saved.split === "" || X.fields[saved.split]) ? saved.split : X.def.split;
+    if (saved.top) q("top").value = saved.top;
+    ["measure", "group", "split", "top"].forEach((k) => q(k).addEventListener("change", () => {
+      store.set(`x.${name}`, { measure: q("measure").value, group: q("group").value, split: q("split").value, top: q("top").value });
+      renderCurrent();
+    }));
+    q("search").addEventListener("input", renderCurrent);
+    X.q = q;
+  }
+
+  function renderExplorer(name) {
+    const X = EXPLORERS[name], q = X.q, f = filters();
+    const m = X.measures[q("measure").value];
+    const group = q("group").value, split = q("split").value, top = +q("top").value;
+    const scoped = X.data().filter((x) => inScope(x, f));
+    const rows = m.filter ? scoped.filter((x) => m.filter(x, f)) : scoped;
+
+    q("kpis").innerHTML = X.kpis(scoped, f).map(([h, v, sub]) => `<article class="card"><h2>${h}</h2><div class="value">${v}</div><p class="meta">${sub}</p></article>`).join("");
+
+    // monthly chart, stacked by the split field (unless the split is month itself)
+    const stackField = split && split !== "month" ? split : "";
+    const months = DB.months.filter((mo) => mo >= f.from && mo <= f.to);
+    const stackTotals = new Map();
+    if (stackField) for (const x of rows) { const v = fieldVal(x, stackField, f); stackTotals.set(v, (stackTotals.get(v) || 0) + 1); }
+    let stacks = stackField ? splitOrder(stackField, new Set(stackTotals.keys()), stackTotals) : ["All"];
+    if (stacks.length > 8) stacks = [...stacks.slice(0, 7), "Other"];
+    const stackOf = (x) => { if (!stackField) return "All"; const v = fieldVal(x, stackField, f); return stacks.includes(v) ? v : "Other"; };
+    const colorOf = (s, i) => (s === "Other" ? "var(--muted)" : stackField ? splitColor(stackField, s, i) : "var(--accent)");
+    q("chart-title").textContent = `${m.label} per month`;
+    q("legend").innerHTML = stackField ? stacks.map((s, i) => `<span><span class="swatch" style="background:${colorOf(s, i)}"></span>${esc(s)}</span>`).join("") : "";
+    if (m.avg) {
+      const per = new Map(months.map((mo) => [mo, m.init()]));
+      for (const x of rows) { const a = per.get(x.month); if (a) m.add(a, x); }
+      q("chart").innerHTML = months.map((mo) => { const v = m.val(per.get(mo));
+        return `<div class="day" title="${monthLabel(mo)}: ${v == null ? "–" : v.toFixed(2)}">` +
+          (v != null ? `<div class="seg" style="height:${(v / 10) * 100}%;background:var(--accent)"></div>` : "") +
+          `<span class="val">${v == null ? "" : v.toFixed(1)}</span><span class="lbl">${monthLabel(mo)}</span></div>`; }).join("");
+    } else {
+      const per = new Map(months.map((mo) => [mo, new Map(stacks.map((s) => [s, m.init()]))]));
+      for (const x of rows) { const mm = per.get(x.month); if (mm) m.add(mm.get(stackOf(x)), x); }
+      const totals = months.map((mo) => stacks.reduce((t, s) => t + m.val(per.get(mo).get(s)), 0));
+      const max = maxOf(totals, 1);
+      q("chart").innerHTML = months.map((mo, i) => `<div class="day" title="${monthLabel(mo)}: ${totals[i].toLocaleString()}${stackField ? stacks.map((s) => `\n${esc(s)}: ${m.val(per.get(mo).get(s))}`).join("") : ""}">` +
+        stacks.map((s, si) => { const v = m.val(per.get(mo).get(s)); return v ? `<div class="seg" style="height:${(v / max) * 100}%;background:${colorOf(s, si)}"></div>` : ""; }).join("") +
+        `<span class="val">${totals[i] ? totals[i].toLocaleString() : ""}</span><span class="lbl">${monthLabel(mo)}</span></div>`).join("");
     }
-    for (const s of DB.surveys) if (inR(s)) {
-      const a = get(s.acct); a.surveys++;
-      if (s.min <= st.low) a.low++;
-      if (s.csat != null) { a.csatSum += s.csat; a.csatN++; }
-    }
-    const list = [...A.values()];
-    for (const a of list) a.esc = a.escCases.size;
 
-    // Raw value per signal: a count, or a rate (smoothed so 1 bad case out of 2 doesn't top the list)
-    const raw = (a, s) => {
-      if (st.mode !== "rate") return a[s];
-      return s === "low" ? a.low / (a.surveys + 3) : a[s] / (a.cases + 5);
-    };
-    // Scale each signal 0..1 on a log scale against the 99th percentile of customers that have it
-    const caps = {};
-    for (const s of SIGNALS) {
-      const vals = list.map((a) => raw(a, s)).filter((v) => v > 0).sort((x, y) => x - y);
-      caps[s] = vals.length ? vals[Math.floor((vals.length - 1) * 0.99)] : 1;
-    }
-    const scale = (v, cap) => (v <= 0 ? 0 : Math.min(1, st.mode === "rate" ? v / cap : Math.log1p(v) / Math.log1p(cap)));
-    const wsum = SIGNALS.reduce((t, s) => t + (+weights[s] || 0), 0) || 1;
-    for (const a of list) {
-      a.parts = Object.fromEntries(SIGNALS.map((s) => [s, scale(raw(a, s), caps[s])]));
-      a.heat = Math.round((100 * SIGNALS.reduce((t, s) => t + (+weights[s] || 0) * a.parts[s], 0)) / wsum);
-      a.csat = a.csatN ? a.csatSum / a.csatN : null;
-    }
-    const totals = Object.fromEntries(SIGNALS.map((s) => [s, list.reduce((t, a) => t + a[s], 0)]));
-    totals.cases = list.reduce((t, a) => t + a.cases, 0);
-    return { list, map: A, caps, totals };
-  }
-
-  function recompute() {
-    if (!DB) return;
-    const st = settings();
-    store.set("settings", { mode: st.mode, period: st.period, aged: $("h-aged").value, low: $("h-low").value, region: st.region });
-    const cur = aggregate(range(st.period), st);
-    const prev = st.period === "all" ? null : aggregate(range(st.period, 1), st);
-    for (const a of cur.list) {
-      const p = prev && prev.map.get(a.key);
-      a.prevHeat = prev ? (p ? p.heat : 0) : null;
-    }
-    cur.list.sort((x, y) => y.heat - x.heat || y.esc - x.esc || y.p1 - x.p1);
-    cur.list.forEach((a, i) => { a.rank = i + 1; });
-    view = { st, cur, prev };
-    renderKpis(); renderTable(); renderMovers(); renderRegions();
-  }
-
-  // ---------------- rendering ----------------
-  const fmtDate = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  const fmtShort = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-
-  function heatColor(h) {
-    return `color-mix(in srgb, var(--sig-esc) ${Math.round(h)}%, var(--sig-low))`;
-  }
-
-  function weekStart(t) {
-    const d = new Date(t); d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-    return d.getTime();
-  }
-
-  function weeks({ from, to }) {
-    const out = [];
-    for (let w = weekStart(from); w <= to; w += 7 * DAY) out.push(w);
-    return out;
-  }
-
-  function weeklyCounts(r, st, pick) {
-    const ws = weeks(r), idx = new Map(ws.map((w, i) => [w, i])), counts = ws.map(() => 0);
-    const inRegion = (x) => !st.region || (DB.acctRegion.get(x.acct) || "Unknown") === st.region;
-    for (const x of pick()) {
-      if (x.t < r.from || x.t > r.to || !inRegion(x)) continue;
-      const i = idx.get(weekStart(x.t)); if (i != null) counts[i]++;
-    }
-    return { ws, counts };
-  }
-
-  function spark(el, counts) {
-    const max = Math.max(1, ...counts);
-    el.innerHTML = counts.map((n) => `<i style="height:${(n / max) * 100}%" title="${n}"></i>`).join("");
-  }
-
-  function renderKpis() {
-    const { st, cur, prev } = view;
-    const r = range(st.period);
-    const label = { esc: "distinct cases", p1: "opened as P1", aged: `open ≥ ${$("h-aged").value} days`, low: `scored ≤ ${st.low}` };
-    for (const s of SIGNALS) {
-      $(`k-${s}`).textContent = cur.totals[s].toLocaleString();
-      let d = label[s];
-      if (s === "esc") d = `${cur.list.reduce((t, a) => t + a.escEvents, 0).toLocaleString()} events · ${cur.list.filter((a) => a.esc).length} customers`;
-      if (s === "p1") d += ` · ${cur.totals.cases ? Math.round((100 * cur.totals.p1) / cur.totals.cases) : 0}% of ${cur.totals.cases.toLocaleString()}`;
-      if (prev) {
-        const diff = cur.totals[s] - prev.totals[s];
-        const pct = prev.totals[s] ? Math.round((100 * diff) / prev.totals[s]) : null;
-        d += ` · <span class="${diff > 0 ? "delta-up" : diff < 0 ? "delta-down" : ""}">${diff > 0 ? "▲" : diff < 0 ? "▼" : ""} ${pct == null ? "new" : Math.abs(pct) + "%"}</span>`;
+    // pivot table: group rows × split columns
+    const G = new Map(), splitTotals = new Map();
+    for (const x of rows) {
+      const g = fieldVal(x, group, f);
+      if (!G.has(g)) G.set(g, { total: m.init(), cells: new Map(), region: x.region });
+      const e = G.get(g); m.add(e.total, x);
+      if (split) {
+        const s = fieldVal(x, split, f);
+        if (!e.cells.has(s)) e.cells.set(s, m.init());
+        m.add(e.cells.get(s), x);
+        splitTotals.set(s, (splitTotals.get(s) || 0) + 1);
       }
-      $(`k-${s}-d`).innerHTML = d;
     }
-    const agedH = st.agedH, low = st.low;
-    spark($("sp-esc"), weeklyCounts(r, st, () => DB.esc).counts);
-    spark($("sp-p1"), weeklyCounts(r, st, () => DB.cases.filter((c) => c.prio === 1)).counts);
-    spark($("sp-aged"), weeklyCounts(r, st, () => DB.cases.filter((c) => c.ageH != null && c.ageH >= agedH)).counts);
-    spark($("sp-low"), weeklyCounts(r, st, () => DB.surveys.filter((s) => s.min <= low)).counts);
+    let cols = split === "month" ? months.filter((mo) => splitTotals.has(mo)) : split ? splitOrder(split, new Set(splitTotals.keys()), splitTotals) : [];
+    const tooMany = cols.length > 14;
+    if (tooMany) cols = cols.slice(0, 14);
+    const sq = keyOf(q("search").value);
+    let list = [...G.entries()].map(([g, e]) => ({ g, e, total: m.val(e.total), n: m.avg ? e.total.n : 0 }));
+    if (m.avg) list = list.filter((r) => r.n >= 3).sort((a, b) => a.total - b.total);
+    else list.sort((a, b) => b.total - a.total);
+    list.forEach((r, i) => { r.rank = i + 1; });
+    const shown = list.filter((r) => !sq || keyOf(r.g).includes(sq)).slice(0, top);
+    const cellVal = (r, c) => { const a = r.e.cells.get(c); return a ? m.val(a) : (m.avg ? null : 0); };
+    const cellMax = m.avg ? 10 : maxOf(shown.flatMap((r) => cols.map((c) => cellVal(r, c))), 1);
+    const totMax = m.avg ? 10 : maxOf(shown.map((r) => r.total), 1);
+    const fmt = (v) => (v == null ? "·" : m.avg ? v.toFixed(1) : v ? v.toLocaleString() : "·");
+    const shade = (v) => {
+      if (v == null || (!m.avg && !v)) return "";
+      const p = m.avg ? Math.round(((10 - v) / 10) * 55) : Math.round((v / cellMax) * 55);
+      return `background: color-mix(in srgb, var(--sig-esc) ${p}%, transparent)`;
+    };
+    const gName = X.fields[group].toLowerCase();
+    q("table-title").textContent = `${m.label} by ${gName}${split ? ` and ${X.fields[split].toLowerCase()}` : ""}`;
+    q("table-sub").textContent = `${list.length.toLocaleString()} ${gName}s` + (m.avg ? " with ≥ 3 surveys, lowest average first" : "") + (tooMany ? " · first 14 columns shown" : "");
+    const showRegion = group === "account" || group === "subregion";
+    q("head").innerHTML = `<tr><th class="num">#</th><th>${X.fields[group]}</th>${showRegion ? "<th>Region</th>" : ""}` +
+      cols.map((c) => `<th class="num">${esc(splitLabel(split, c))}</th>`).join("") + `<th>Total</th></tr>`;
+    q("body").innerHTML = shown.map((r) => `<tr${group === "account" ? ` data-acct="${esc(keyOf(r.g))}" class="click"` : ""}>
+      <td class="num meta">${r.rank}</td><td class="name" title="${esc(r.g)}">${esc(r.g)}</td>
+      ${showRegion ? `<td class="nowrap">${esc(r.e.region)}</td>` : ""}
+      ${cols.map((c) => { const v = cellVal(r, c); return `<td class="cell" style="${shade(v)}">${fmt(v)}</td>`; }).join("")}
+      <td><div class="heatbar"><div class="track"><div class="fill" style="width:${((r.total || 0) / totMax) * 100}%;background:var(--accent)"></div></div><b>${fmt(r.total)}</b></div></td>
+    </tr>`).join("") || `<tr><td colspan="${cols.length + 4}" class="empty">No data for these filters.</td></tr>`;
   }
 
-  function cell(a, s) {
-    const v = a[s], pct = Math.round(a.parts[s] * 45);
-    const style = v ? `background: color-mix(in srgb, var(--sig-${s}) ${pct}%, transparent)` : "";
-    const rate = s === "low" ? (a.surveys ? ` · ${Math.round((100 * a.low) / a.surveys)}% of ${a.surveys} surveys` : "")
-      : (a.cases ? ` · ${Math.round((100 * v) / a.cases)}% of ${a.cases} cases` : "");
-    const title = ` title="${s === "esc" ? `${a.esc} cases, ${a.escEvents} events` : v}${rate}"`;
-    return `<td class="cell${v ? "" : " zero"}" style="${style}"${title}>${v || "·"}</td>`;
-  }
+  // ---------------- heat map ----------------
+  const heatState = { drill: null, list: [], level: "account" };
+  const lowPoints = (x, f) => points.low + points.lowsev * Math.max(0, f.low - x.min);
 
-  function trend(a) {
-    if (a.prevHeat == null) return "–";
-    const d = a.heat - a.prevHeat;
-    if (Math.abs(d) < 3) return `<span class="meta">=</span>`;
-    return d > 0 ? `<span class="trend-up">▲ ${d}</span>` : `<span class="trend-down">▼ ${-d}</span>`;
-  }
-
-  function renderTable() {
-    const q = keyOf($("h-search").value);
-    const rows = view.cur.list.filter((a) => a.heat > 0 && (!q || a.key.includes(q)));
-    $("h-count").textContent = `· ${rows.length.toLocaleString()} with signals`;
-    $("h-table").innerHTML = rows.slice(0, MAX_ROWS).map((a) => `
-      <tr data-key="${esc(a.key)}">
-        <td class="num meta">${a.rank}</td>
-        <td class="name" title="${esc(DB.names.get(a.key))}">${esc(DB.names.get(a.key))}${a.prevHeat === 0 && a.heat >= 40 ? '<span class="tag">new</span>' : ""}</td>
-        <td class="nowrap">${esc(DB.acctRegion.get(a.key) || "Unknown")}</td>
-        <td><div class="heatbar"><div class="track"><div class="fill" style="width:${a.heat}%;background:${heatColor(a.heat)}"></div></div><b>${a.heat}</b></div></td>
-        ${SIGNALS.map((s) => cell(a, s)).join("")}
-        <td class="num">${a.cases || "·"}</td>
-        <td class="num">${a.csat == null ? "–" : a.csat.toFixed(1)}</td>
-        <td class="num">${trend(a)}</td>
-      </tr>`).join("") || `<tr><td colspan="11" class="empty">No customers match.</td></tr>`;
-    $("h-more").textContent = rows.length > MAX_ROWS ? `Showing the top ${MAX_ROWS}. Use “Find customer” to look up others.` : "";
-  }
-
-  function renderMovers() {
-    const box = $("h-movers");
-    if (!view.prev) { box.innerHTML = `<p class="empty">Pick “Last 30 days” or “Last 90 days” to compare with the previous period.</p>`; $("mv-sub").textContent = ""; return; }
-    $("mv-sub").textContent = `Biggest heat increase vs. the previous ${view.st.period} days`;
-    const movers = view.cur.list.filter((a) => a.heat - a.prevHeat > 0).sort((x, y) => (y.heat - y.prevHeat) - (x.heat - x.prevHeat)).slice(0, 10);
-    box.innerHTML = movers.map((a) => `
-      <div class="mover" data-key="${esc(a.key)}"><span class="name">${esc(DB.names.get(a.key))}</span>
-      <span class="from">${a.prevHeat} → <b style="color:${heatColor(a.heat)}">${a.heat}</b></span><span class="trend-up">▲ ${a.heat - a.prevHeat}</span></div>`).join("")
-      || `<p class="empty">No customer heated up.</p>`;
-  }
-
-  function renderRegions() {
-    const by = new Map();
-    for (const a of view.cur.list) {
-      const r = DB.acctRegion.get(a.key) || "Unknown";
-      if (!by.has(r)) by.set(r, { hot: 0, warm: 0 });
-      if (a.heat >= 50) by.get(r).hot++; else if (a.heat >= 25) by.get(r).warm++;
+  function heatCompute(f, level) {
+    const E = new Map();
+    const get = (x) => {
+      const k = level === "account" ? x.acct : x[level] || "Unknown";
+      if (!E.has(k)) E.set(k, { key: k, label: level === "account" ? x.account : k, region: x.region,
+        escCases: new Set(), p1: 0, aged: 0, low: 0, lowPts: 0, cases: 0, surveys: 0, months: new Map() });
+      return E.get(k);
+    };
+    const addMonth = (e, mo, s, pts) => {
+      if (!e.months.has(mo)) e.months.set(mo, { esc: 0, p1: 0, aged: 0, low: 0, pts: 0 });
+      const b = e.months.get(mo); b[s] += pts; b.pts += pts;
+    };
+    const drill = heatState.drill;
+    const ok = (x) => inScope(x, f) && (!drill || x[drill.field] === drill.value);
+    for (const x of DB.esc) if (ok(x)) {
+      const e = get(x);
+      if (!e.escCases.has(x.case)) { e.escCases.add(x.case); addMonth(e, x.month, "esc", points.esc); }
     }
-    const entries = [...by.entries()].sort((x, y) => y[1].hot - x[1].hot || y[1].warm - x[1].warm);
-    const max = Math.max(1, ...entries.map(([, v]) => v.hot + v.warm));
-    $("h-regions").innerHTML = `<p class="meta">Customers with heat ≥ 50 (hot) and 25–49 (warm)</p>` + entries.map(([r, v]) => `
-      <div class="hbar"><span class="name">${esc(r)}</span><span class="n">${v.hot} hot · ${v.warm} warm</span>
-      <div class="track" style="display:flex"><div style="width:${(v.hot / max) * 100}%;background:var(--sig-esc)"></div><div style="width:${(v.warm / max) * 100}%;background:var(--sig-low)"></div></div></div>`).join("");
-    document.querySelectorAll("#h-regions .hbar").forEach((el) => { el.style.gridTemplateColumns = "minmax(0,1fr) auto"; });
+    for (const x of DB.cases) if (ok(x)) {
+      const e = get(x); e.cases++;
+      if (x.prio === 1) { e.p1++; addMonth(e, x.month, "p1", points.p1); }
+      if (isAged(x, f)) { e.aged++; addMonth(e, x.month, "aged", points.aged); }
+    }
+    for (const x of DB.surveys) if (ok(x)) {
+      const e = get(x); e.surveys++;
+      if (x.min <= f.low) { const pts = lowPoints(x, f); e.low++; e.lowPts += pts; addMonth(e, x.month, "low", pts); }
+    }
+    const list = [...E.values()];
+    for (const e of list) {
+      e.esc = e.escCases.size;
+      e.pEsc = e.esc * points.esc; e.pP1 = e.p1 * points.p1; e.pAged = e.aged * points.aged;
+      e.points = e.pEsc + e.pP1 + e.pAged + e.lowPts;
+    }
+    list.sort((a, b) => b.points - a.points || b.esc - a.esc);
+    list.forEach((e, i) => { e.rank = i + 1; });
+    return list;
   }
 
-  // ---------------- customer drawer ----------------
-  function openCustomer(key) {
-    const a = view.cur.map.get(key); if (!a) return;
-    const { st } = view, r = range(st.period);
-    const inR = (x) => x.acct === key && x.t >= r.from && x.t <= r.to;
-    $("d-name").textContent = DB.names.get(key);
-    $("d-sub").textContent = `${DB.acctRegion.get(key) || "Unknown region"} · ${fmtDate(r.from)} – ${fmtDate(Math.min(r.to, DB.maxDate))}`;
+  function renderHeat() {
+    const f = filters(), level = $("hm-level").value, colsMode = $("hm-cols").value, top = +$("hm-top").value;
+    store.set("heatui", { level, cols: colsMode, top: $("hm-top").value });
+    const list = heatCompute(f, level);
+    heatState.list = list; heatState.level = level;
+    const sq = keyOf($("hm-search").value);
+    const withPts = list.filter((e) => e.points > 0);
+    const shown = withPts.filter((e) => !sq || keyOf(e.label).includes(sq)).slice(0, top);
+    const lvlName = { account: "Account", subregion: "Subregion", region: "Region" }[level];
+    $("hm-title").textContent = `Heat by ${lvlName.toLowerCase()}`;
+    $("hm-sub").textContent = `${withPts.length.toLocaleString()} ${lvlName.toLowerCase()}s with points · ${monthLabel(f.from)} – ${monthLabel(f.to)}` +
+      (level === "account" ? " · click a row for details" : " · click a row to drill down");
+    $("hm-explain").innerHTML = `Heat points = escalated cases × ${points.esc} + P1 cases × ${points.p1} + aged cases × ${points.aged} + ` +
+      `for each low survey ${points.low} + ${points.lowsev} per point below ${f.low} (a score of 0 earns ${points.low + points.lowsev * f.low}).`;
+    const chip = $("hm-chip");
+    chip.hidden = !heatState.drill;
+    if (heatState.drill) {
+      chip.innerHTML = `<span>${esc(heatState.drill.label)}</span><button aria-label="Clear" title="Clear">×</button>`;
+      chip.querySelector("button").onclick = () => { heatState.drill = null; renderHeat(); };
+    }
+    const maxPts = maxOf(shown.map((e) => e.points), 1);
+    const heatColor = (p) => `color-mix(in srgb, var(--sig-esc) ${Math.round(p * 100)}%, var(--sig-low))`;
+    const showRegion = level !== "region";
+    const months = DB.months.filter((mo) => mo >= f.from && mo <= f.to);
+    let head, rowCells;
+    if (colsMode === "months") {
+      const cellMax = maxOf(shown.flatMap((e) => months.map((mo) => (e.months.get(mo) || {}).pts || 0)), 1);
+      head = months.map((mo) => `<th class="num">${monthLabel(mo)}</th>`).join("");
+      rowCells = (e) => months.map((mo) => {
+        const b = e.months.get(mo), v = b ? b.pts : 0;
+        const t = b ? `${monthLabel(mo)}: ${Math.round(v)} pts (escalations ${b.esc}, P1 ${b.p1}, aged ${b.aged}, low surveys ${Math.round(b.low)})` : "";
+        return `<td class="cell${v ? "" : " zero"}" title="${t}" style="${v ? `background: color-mix(in srgb, var(--sig-esc) ${Math.round((v / cellMax) * 60)}%, transparent)` : ""}">${v ? Math.round(v) : "·"}</td>`;
+      }).join("");
+    } else {
+      const sigs = [["esc", "Escalated", "pEsc"], ["p1", "P1", "pP1"], ["aged", "Aged", "pAged"], ["low", "Low surveys", "lowPts"]];
+      const sigMax = Object.fromEntries(sigs.map(([s, , p]) => [s, maxOf(shown.map((e) => e[p]), 1)]));
+      head = sigs.map(([s, l]) => `<th class="num sig-col"><span class="sig ${s}"></span>${l}</th>`).join("") + `<th class="num">Cases</th><th class="num">Surveys</th>`;
+      rowCells = (e) => sigs.map(([s, , p]) => {
+        const v = e[s], pts = e[p];
+        return `<td class="cell${v ? "" : " zero"}" title="${v} → ${Math.round(pts)} points" style="${v ? `background: color-mix(in srgb, var(--sig-${s}) ${Math.round((pts / sigMax[s]) * 50)}%, transparent)` : ""}">${v || "·"}</td>`;
+      }).join("") + `<td class="num">${e.cases || "·"}</td><td class="num">${e.surveys || "·"}</td>`;
+    }
+    $("hm-head").innerHTML = `<tr><th class="num">#</th><th>${lvlName}</th>${showRegion ? "<th>Region</th>" : ""}<th>Heat points</th>${head}</tr>`;
+    $("hm-body").innerHTML = shown.map((e) => `<tr data-heat="${esc(e.key)}" class="click">
+      <td class="num meta">${e.rank}</td><td class="name" title="${esc(e.label)}">${esc(e.label)}</td>
+      ${showRegion ? `<td class="nowrap">${esc(e.region)}</td>` : ""}
+      <td><div class="heatbar"><div class="track"><div class="fill" style="width:${(e.points / maxPts) * 100}%;background:${heatColor(e.points / maxPts)}"></div></div><b>${Math.round(e.points).toLocaleString()}</b></div></td>
+      ${rowCells(e)}</tr>`).join("") || `<tr><td colspan="20" class="empty">No points for these filters.</td></tr>`;
+    $("hm-more").textContent = withPts.length > shown.length && !sq ? `Showing the top ${shown.length} of ${withPts.length.toLocaleString()}.` : "";
+  }
+
+  function heatRowClick(key) {
+    const level = heatState.level;
+    if (level === "account") return openAccount(key);
+    // drill down: region -> its subregions; subregion -> its accounts
+    if (level === "region") { $("hm-level").value = "subregion"; heatState.drill = { field: "region", value: key, label: `Region: ${key}` }; }
+    else { $("hm-level").value = "account"; heatState.drill = { field: "subregion", value: key, label: `Subregion: ${key}` }; }
+    renderHeat();
+  }
+
+  // ---------------- account drawer ----------------
+  function openAccount(acct) {
+    const f = filters();
+    const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
+    const escs = mine(DB.esc), cases = mine(DB.cases), surveys = mine(DB.surveys);
+    const any = escs[0] || cases[0] || surveys[0]; if (!any) return;
+    $("d-name").textContent = any.account;
+    $("d-sub").textContent = `${any.region} · ${any.subregion} · ${monthLabel(f.from)} – ${monthLabel(f.to)}`;
+    const escCases = new Set(escs.map((x) => x.case)).size, p1 = cases.filter((x) => x.prio === 1).length, aged = cases.filter((x) => isAged(x, f)).length;
+    const lows = surveys.filter((x) => x.min <= f.low);
+    const lowPts = lows.reduce((t, x) => t + lowPoints(x, f), 0);
+    const total = escCases * points.esc + p1 * points.p1 + aged * points.aged + lowPts;
+    let cs = 0, cn = 0; for (const x of surveys) if (x.csat != null) { cs += x.csat; cn++; }
     const k = (label, v, s) => `<div class="card"><h2>${s ? `<span class="sig ${s}"></span>` : ""}${label}</h2><div class="value">${v}</div></div>`;
-    $("d-kpis").innerHTML = k("Heat", `<span style="color:${heatColor(a.heat)}">${a.heat}</span>`) + k("Escalated", a.esc, "esc") +
-      k("P1", a.p1, "p1") + k("Aged", a.aged, "aged") + k("Low surveys", a.low, "low") + k("Cases", a.cases) +
-      k("Avg CSAT", a.csat == null ? "–" : a.csat.toFixed(1));
+    $("d-kpis").innerHTML = k("Heat points", Math.round(total)) + k("Escalated", escCases, "esc") + k("P1", p1, "p1") + k("Aged", aged, "aged") +
+      k("Low surveys", lows.length, "low") + k("Cases", cases.length) + k("Avg CSAT", cn ? (cs / cn).toFixed(1) : "–");
 
-    const items = [];
-    const seenEsc = new Map();
-    for (const e of DB.esc) if (inR(e)) {
-      if (seenEsc.has(e.case)) { seenEsc.get(e.case).n++; continue; }
-      const it = { t: e.t, kind: "esc", n: 1, case: e.case, owner: e.owner };
-      seenEsc.set(e.case, it); items.push(it);
-    }
-    for (const c of DB.cases) if (inR(c)) {
-      const aged = c.ageH != null && c.ageH >= st.agedH;
-      if (c.prio === 1) items.push({ t: c.t, kind: "p1", c, aged });
-      else if (aged) items.push({ t: c.t, kind: "aged", c });
-    }
-    for (const s of DB.surveys) if (inR(s) && s.min <= st.low) items.push({ t: s.t, kind: "low", s });
-    items.sort((x, y) => y.t - x.t);
+    const months = DB.months.filter((mo) => mo >= f.from && mo <= f.to);
+    const B = new Map(months.map((mo) => [mo, { esc: 0, p1: 0, aged: 0, low: 0 }]));
+    const seen = new Set();
+    for (const x of escs) if (!seen.has(x.case)) { seen.add(x.case); B.get(x.month).esc += points.esc; }
+    for (const x of cases) { if (x.prio === 1) B.get(x.month).p1 += points.p1; if (isAged(x, f)) B.get(x.month).aged += points.aged; }
+    for (const x of lows) B.get(x.month).low += lowPoints(x, f);
+    const max = maxOf([...B.values()].map((b) => b.esc + b.p1 + b.aged + b.low), 1);
+    $("d-months").innerHTML = months.map((mo) => { const b = B.get(mo); const tot = b.esc + b.p1 + b.aged + b.low;
+      return `<div class="day" title="${monthLabel(mo)}: ${Math.round(tot)} points">` +
+        ["esc", "p1", "aged", "low"].filter((s) => b[s]).map((s) => `<div class="seg ${s}" style="height:${(b[s] / max) * 100}%"></div>`).join("") +
+        `<span class="val">${tot ? Math.round(tot) : ""}</span><span class="lbl">${monthLabel(mo)}</span></div>`; }).join("");
 
-    // weekly stacked bars
-    const ws = weeks(r), idx = new Map(ws.map((w, i) => [w, i]));
-    const buckets = ws.map(() => ({ esc: 0, p1: 0, aged: 0, low: 0 }));
-    for (const it of items) { const i = idx.get(weekStart(it.t)); if (i != null) buckets[i][it.kind]++; }
-    const max = Math.max(1, ...buckets.map((b) => b.esc + b.p1 + b.aged + b.low));
-    $("d-weeks").innerHTML = buckets.map((b, i) => `<div class="day" title="Week of ${fmtShort(ws[i])}: ${b.esc} esc, ${b.p1} P1, ${b.aged} aged, ${b.low} low surveys">` +
-      SIGNALS.filter((s) => b[s]).map((s) => `<div class="seg ${s}" style="height:${(b[s] / max) * 100}%"></div>`).join("") +
-      (i % Math.ceil(ws.length / 6) === 0 ? `<span class="lbl">${fmtShort(ws[i])}</span>` : "") + `</div>`).join("");
-
+    const items = [], byCase = new Map();
+    for (const x of escs) { if (byCase.has(x.case)) { byCase.get(x.case).n++; continue; } const it = { t: x.t, kind: "esc", n: 1, x }; byCase.set(x.case, it); items.push(it); }
+    for (const x of cases) { const ag = isAged(x, f); if (x.prio === 1) items.push({ t: x.t, kind: "p1", x, aged: ag }); else if (ag) items.push({ t: x.t, kind: "aged", x }); }
+    for (const x of lows) items.push({ t: x.t, kind: "low", x });
+    items.sort((a, b) => b.t - a.t);
     const ageTxt = (h) => (h == null ? "" : h >= 48 ? `${Math.round(h / 24)} days` : `${Math.round(h)} h`);
     $("d-timeline").innerHTML = items.slice(0, 300).map((it) => {
-      const when = new Date(it.t).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-      if (it.kind === "esc") return `<li class="esc"><div class="when">${when}</div><div class="what">Escalation · case ${esc(it.case)}${it.n > 1 ? ` (${it.n} events)` : ""}</div><div class="meta">Owner: ${esc(it.owner) || "–"}</div></li>`;
-      if (it.kind === "p1") return `<li class="p1"><div class="when">${when}</div><div class="what">${esc(it.c.prioText)} · case ${esc(it.c.case)}${DB.escalatedCases.has(String(it.c.case)) ? " · escalated" : ""}</div><div class="meta">Age ${ageTxt(it.c.ageH)}${it.aged ? " · aged" : ""}</div></li>`;
-      if (it.kind === "aged") return `<li class="aged"><div class="when">${when}</div><div class="what">Aged case ${esc(it.c.case)} · ${esc(it.c.prioText)}</div><div class="meta">Age ${ageTxt(it.c.ageH)}</div></li>`;
-      return `<li class="low"><div class="when">${when}</div><div class="what">Low survey ${esc(it.s.survey)} · case ${esc(it.s.case)} · lowest ${it.s.min}/10</div>` +
-        `<div class="meta">${it.s.scores.map(([h, v]) => `${esc(h)}: ${v}`).join(" · ")}</div>${it.s.comment ? `<div class="comment">“${esc(it.s.comment)}”</div>` : ""}</li>`;
+      const x = it.x, when = new Date(it.t).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      if (it.kind === "esc") return `<li class="esc"><div class="when">${when}</div><div class="what">Escalation · case ${esc(x.case)}${it.n > 1 ? ` (${it.n} events)` : ""}</div><div class="meta">Owner: ${esc(x.owner)}</div></li>`;
+      if (it.kind === "p1") return `<li class="p1"><div class="when">${when}</div><div class="what">${esc(x.prioText)} · case ${esc(x.case)}${DB.escalatedCases.has(x.case) ? " · escalated" : ""}</div><div class="meta">Age ${ageTxt(x.ageH)}${it.aged ? " · aged" : ""}</div></li>`;
+      if (it.kind === "aged") return `<li class="aged"><div class="when">${when}</div><div class="what">Aged case ${esc(x.case)} · ${esc(x.prioText)}</div><div class="meta">Age ${ageTxt(x.ageH)}</div></li>`;
+      return `<li class="low"><div class="when">${when}</div><div class="what">Low survey ${esc(x.survey)} · case ${esc(x.case)} · lowest ${x.min}/10</div>` +
+        `<div class="meta">${x.scores.map(([h, v]) => `${esc(h)}: ${v}`).join(" · ")}</div>${x.comment ? `<div class="comment">“${esc(x.comment)}”</div>` : ""}</li>`;
     }).join("") || `<li>No escalations, P1s, aged cases or low surveys in this period.</li>`;
-
-    $("drawer").hidden = false; $("d-bg").hidden = false;
-    $("drawer").scrollTop = 0;
+    $("drawer").hidden = false; $("d-bg").hidden = false; $("drawer").scrollTop = 0;
   }
-  function closeDrawer() { $("drawer").hidden = true; $("d-bg").hidden = true; }
+  const closeDrawer = () => { $("drawer").hidden = true; $("d-bg").hidden = true; };
 
-  // ---------------- controls ----------------
-  function fillRegions() {
-    const sel = $("h-region"), cur = sel.value || store.get("settings", {}).region || "";
-    const regions = [...new Set([...DB.acctRegion.values()])].sort();
-    sel.innerHTML = `<option value="">All regions</option>` + regions.map((r) => `<option>${esc(r)}</option>`).join("");
-    sel.value = regions.includes(cur) ? cur : "";
+  // ---------------- tabs & wiring ----------------
+  let currentTab = null;
+  function showTab(name) {
+    const tabs = [...document.querySelectorAll(".tabs button")];
+    if (!tabs.some((t) => t.dataset.tab === name)) name = "esc";
+    tabs.forEach((t) => t.setAttribute("aria-selected", t.dataset.tab === name));
+    document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== name; });
+    history.replaceState(null, "", `#${name}`);
+    store.set("tab", name);
+    currentTab = name;
+    renderCurrent();
+  }
+  function renderCurrent() {
+    if (!DB) return;
+    try {
+      if (currentTab === "heat") renderHeat(); else renderExplorer(currentTab);
+    } catch (e) { console.error(e); notice(`<strong>Something went wrong drawing this view:</strong> ${esc(e.message)}`, true); }
+  }
+  function renderAll() {
+    if ($("f-from").value > $("f-to").value) $("f-to").value = $("f-from").value;
+    store.set("filters", { from: $("f-from").value, region: $("f-region").value, aged: $("f-aged").value, low: $("f-low").value });
+    renderCurrent();
   }
 
-  function initControls() {
-    const s = store.get("settings", {});
-    if (s.period) $("h-period").value = s.period;
-    if (s.mode) $("h-mode").value = s.mode;
-    if (s.aged) $("h-aged").value = s.aged;
-    if (s.low != null) $("h-low").value = s.low;
-    document.querySelectorAll("[data-w]").forEach((el) => {
-      el.value = weights[el.dataset.w];
-      el.addEventListener("input", () => { weights[el.dataset.w] = Math.max(0, +el.value || 0); store.set("weights", weights); recompute(); });
+  function init() {
+    for (const name of Object.keys(EXPLORERS)) setupExplorer(name);
+    const hu = store.get("heatui", {});
+    if (hu.level) $("hm-level").value = hu.level;
+    if (hu.cols) $("hm-cols").value = hu.cols;
+    if (hu.top) $("hm-top").value = hu.top;
+    document.querySelectorAll("[data-p]").forEach((el) => {
+      el.value = points[el.dataset.p];
+      el.addEventListener("input", () => { points[el.dataset.p] = Math.max(0, +el.value || 0); store.set("points", points); renderCurrent(); });
     });
-    $("h-wreset").addEventListener("click", () => {
-      weights = { ...DEFAULT_W }; store.set("weights", weights);
-      document.querySelectorAll("[data-w]").forEach((el) => { el.value = weights[el.dataset.w]; });
-      recompute();
+    $("hm-preset").addEventListener("click", () => {
+      points = { ...DEFAULT_POINTS }; store.set("points", points);
+      document.querySelectorAll("[data-p]").forEach((el) => { el.value = points[el.dataset.p]; });
+      renderCurrent();
     });
-    ["h-period", "h-region", "h-mode", "h-aged", "h-low"].forEach((id) => $(id).addEventListener("change", recompute));
-    $("h-search").addEventListener("input", renderTable);
-    $("h-refresh").addEventListener("click", load);
+    ["hm-level", "hm-cols", "hm-top"].forEach((id) => $(id).addEventListener("change", () => { if (id === "hm-level") heatState.drill = null; renderHeat(); }));
+    $("hm-search").addEventListener("input", renderHeat);
+    ["f-from", "f-to", "f-region", "f-aged", "f-low"].forEach((id) => $(id).addEventListener("change", renderAll));
+    document.querySelectorAll(".tabs button").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
     document.addEventListener("click", (e) => {
-      const row = e.target.closest("[data-key]");
-      if (row && !$("drawer").contains(row)) openCustomer(row.dataset.key);
+      if ($("drawer").contains(e.target) || e.target.closest(".chip")) return;
+      const a = e.target.closest("[data-acct]"); if (a) return openAccount(a.dataset.acct);
+      const h = e.target.closest("[data-heat]"); if (h) return heatRowClick(h.dataset.heat);
     });
     $("d-close").addEventListener("click", closeDrawer);
     $("d-bg").addEventListener("click", closeDrawer);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+    $("h-refresh").addEventListener("click", load);
+    showTab(location.hash.slice(1) || store.get("tab", "esc"));
+    load();
   }
-
-  initControls();
-  load();
+  init();
 })();
