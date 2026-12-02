@@ -68,6 +68,11 @@ def index():
     return FileResponse(os.path.join(STATIC, "index.html"))
 
 
+@app.get("/heat")
+def heat():
+    return FileResponse(os.path.join(STATIC, "heat.html"))
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "time": datetime.now(timezone.utc).isoformat()}
@@ -112,4 +117,6 @@ def config():
     return {
         "gsheet_url": os.getenv("GSHEET_URL", ""),    # Apps Script /exec URL
         "gsheet_link": os.getenv("GSHEET_LINK", ""),  # link to open the sheet itself
+        "heat_gsheet_url": os.getenv("HEAT_GSHEET_URL", ""),    # Customer Heat data sheet
+        "heat_gsheet_link": os.getenv("HEAT_GSHEET_LINK", ""),
     }

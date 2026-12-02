@@ -57,6 +57,30 @@ signed in to Nutanix Google sees the data (they don't need access to the sheet i
 
 After editing the script, use **Deploy → Manage deployments → Edit → Version: New version** to keep the same URL.
 
+## Customer Heat (`/heat`)
+
+A separate page at `http://<vm-ip>:8080/heat` that ranks customers by risk, using the **Dashboard Data** sheet
+(tabs *Escalations Events*, *Initial Priority*, *Surveys*). Like the assistance-requests tab, the data is loaded by
+the viewer's browser with their Nutanix Google login.
+
+Per customer (matched on Account Name) and period it counts four signals:
+
+| Signal | Source | Default rule |
+|---|---|---|
+| Escalations | Escalations Events | distinct escalated cases |
+| P1 cases | Initial Priority | Initial Priority starts with P1 |
+| Aged cases | Initial Priority | Age (hours) ≥ 30 days |
+| Low surveys | Surveys | lowest of the 0–10 scores ≤ 6 |
+
+Each signal is scaled 0–1 across customers and combined with weights (default 3 / 2 / 1 / 2) into a 0–100 heat score.
+Thresholds, weights and count-vs-rate scoring can be changed on the page.
+
+Setup:
+1. In the Dashboard Data sheet: **Extensions → Apps Script**, paste `apps-script/HeatData.gs`, save.
+2. **Deploy → New deployment → Web app**: *Execute as* **Me**, *Who has access* **Anyone within Nutanix Inc**.
+3. Add to `.env`: `HEAT_GSHEET_URL=<the /exec URL>` and optionally `HEAT_GSHEET_LINK=<sheet link>`.
+4. `docker compose up -d`
+
 ## Update after new code is pushed
 
 ```bash

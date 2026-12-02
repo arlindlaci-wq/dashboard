@@ -156,3 +156,4 @@ td.clip { max-width: 360px; }
 #s-body thead th { position: sticky; top: 0; background: var(--card); z-index: 1; }
 #s-body .hbars { max-height: none; overflow: visible; }
 .chip[hidden] { display: none; }
+.tabs .tab-link { margin-left: auto; align-self: center; font-size: .9rem; color: var(--accent); text-decoration: none; padding: 10px 4px; white-space: nowrap; }
