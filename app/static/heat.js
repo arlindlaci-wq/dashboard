@@ -25,7 +25,11 @@
       let done = false;
       const finish = (fn, v) => { if (done) return; done = true; clearTimeout(t); delete window[cb]; s.remove(); fn(v); };
       const t = setTimeout(() => finish(reject, new Error("timeout")), 90000);
-      window[cb] = (d) => finish(resolve, d);
+      // The script may send the data as a JSON string: JSON.parse is far faster than evaluating a huge JS literal
+      window[cb] = (d) => {
+        if (typeof d === "string") { try { d = JSON.parse(d); } catch (e) { return finish(reject, new Error("Bad data from the sheet")); } }
+        finish(resolve, d);
+      };
       s.onload = () => setTimeout(() => finish(reject, new Error("signin")), 300);
       s.onerror = () => finish(reject, new Error("signin"));
       s.src = `${url}${url.includes("?") ? "&" : "?"}callback=${cb}`;
@@ -186,8 +190,13 @@
       if (!acctRegion.has(c.acct) && subRegion.has(c.sub)) acctRegion.set(c.acct, subRegion.get(c.sub));
     }
     const escalatedCases = new Set(esc.map((e) => String(e.case)));
-    const maxDate = Math.max(...esc.map((e) => e.t), ...cases.map((c) => c.t), ...surveys.map((s) => s.t));
-    const minDate = Math.min(...esc.map((e) => e.t), ...cases.map((c) => c.t), ...surveys.map((s) => s.t));
+    // plain loop: Math.max(...bigArray) overflows the call stack on large sheets
+    let maxDate = -Infinity, minDate = Infinity;
+    for (const list of [esc, cases, surveys]) for (const x of list) {
+      if (x.t > maxDate) maxDate = x.t;
+      if (x.t < minDate) minDate = x.t;
+    }
+    if (!isFinite(maxDate)) throw new Error("No rows with a readable date in any tab");
     return { esc, cases, surveys, names, acctRegion, escalatedCases, maxDate, minDate, warnings };
   }
 

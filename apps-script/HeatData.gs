@@ -27,7 +27,8 @@ function doGet(e) {
   const body = JSON.stringify(getData());
   const cb = e && e.parameter && e.parameter.callback;
   if (cb && /^[A-Za-z_$][\w$.]*$/.test(cb)) {
-    return ContentService.createTextOutput(cb + '(' + body + ')')
+    // body is passed as a string; the page JSON.parses it (much faster for big sheets)
+    return ContentService.createTextOutput(cb + '(' + JSON.stringify(body) + ')')
       .setMimeType(ContentService.MimeType.JAVASCRIPT);
   }
   return ContentService.createTextOutput(body).setMimeType(ContentService.MimeType.JSON);

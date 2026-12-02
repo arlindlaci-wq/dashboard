@@ -37,7 +37,11 @@
         clearTimeout(timer); delete window[cb]; s.remove(); fn(v);
       };
       const timer = setTimeout(() => finish(reject, new Error("timeout")), TIMEOUT_MS);
-      window[cb] = (d) => finish(resolve, d);
+      // The script may send the data as a JSON string: JSON.parse is far faster than evaluating a huge JS literal
+      window[cb] = (d) => {
+        if (typeof d === "string") { try { d = JSON.parse(d); } catch (e) { return finish(reject, new Error("Bad data from the sheet")); } }
+        finish(resolve, d);
+      };
       // If Google answers with a login page instead of data, onload fires but the callback never runs.
       s.onload = () => setTimeout(() => finish(reject, new Error("signin")), 200);
       s.onerror = () => finish(reject, new Error("signin"));
