@@ -20,7 +20,7 @@ podman run -d --name $NAME --restart=always --env-file .env -p "${PORT}:8000" lo
 podman image prune -f >/dev/null 2>&1 || true
 
 sleep 2
-if curl -fsS "http://localhost:${PORT}/api/health" >/dev/null; then
+if curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null; then
   echo "Dashboard is running: http://$(hostname -I | awk '{print $1}'):${PORT}/heat"
 else
   echo "Started, but the health check failed. Logs:"; podman logs --tail 30 $NAME
