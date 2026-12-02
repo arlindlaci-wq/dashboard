@@ -18,6 +18,17 @@ STARTED = time.time()
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 app = FastAPI(title=APP_NAME)
+
+
+@app.middleware("http")
+async def no_stale_pages(request, call_next):
+    """Make browsers re-check pages and static files on each load (cheap: 304 if unchanged),
+    so an update never mixes a new page with an old cached script."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/") or not path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 jira = Jira()
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
