@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.heat_jira import HeatJira
 from app.jira import Jira, JiraError
 
 APP_NAME = os.getenv("APP_NAME", "Dashboard")
@@ -30,6 +31,7 @@ async def no_stale_pages(request, call_next):
         response.headers["Cache-Control"] = "no-cache"
     return response
 jira = Jira()
+heat_jira = HeatJira(jira)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
@@ -118,6 +120,17 @@ def jira_summary(refresh: bool = False):
         return JSONResponse({"configured": False}, status_code=200)
     try:
         return {"configured": True, **jira.summary(force=refresh)}
+    except JiraError as e:
+        return JSONResponse({"configured": True, "error": str(e)}, status_code=502)
+
+
+@app.get("/api/heat/jira")
+def heat_jira_data(refresh: bool = False):
+    """TH / ONCALL / RME tickets for the Customer Heat page (cached 15 min)."""
+    if not heat_jira.configured:
+        return {"configured": False}
+    try:
+        return heat_jira.data(force=refresh)
     except JiraError as e:
         return JSONResponse({"configured": True, "error": str(e)}, status_code=502)
 

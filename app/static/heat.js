@@ -8,7 +8,10 @@
     set(k, v) { try { localStorage.setItem(`heat.${k}`, JSON.stringify(v)); } catch (e) {} },
   };
   const MIN_T = new Date(2000, 0, 1).getTime(), MAX_T = new Date(2100, 0, 1).getTime();
-  const DEFAULT_POINTS = { esc: 5, p1: 3, aged: 2, low: 2, lowsev: 1 };
+  const DEFAULT_POINTS = { esc: 5, p1: 3, aged: 2, low: 2, lowsev: 1, jTH: 3, jONCALL: 4, jRMESM: 6, jRMERM: 8 };
+  // points for one Jira ticket, by its kind (TH, ONCALL, RME (SM), RME (RM), other RME)
+  const jiraPoints = (kind) => ({ TH: points.jTH, ONCALL: points.jONCALL, "RME (SM)": points.jRMESM, "RME (RM)": points.jRMERM }[kind]
+    ?? (kind.startsWith("RME") ? points.jRMESM : 0));
   let points = { ...DEFAULT_POINTS, ...store.get("points", {}) };
   let cfg = null, DB = null;
 
@@ -49,15 +52,18 @@
           `to the Apps Script <code>/exec</code> URL and restart.`);
         return;
       }
+      const jiraReq = fetch("/api/heat/jira", { cache: "no-store" }).then((r) => r.json()).catch((e) => ({ error: e.message }));
       const d = await loadJsonp(cfg.heat_gsheet_url);
       if (d.error) throw new Error(d.error);
       DB = parse(d);
+      $("h-meta").textContent = "Loading Jira tickets…";
+      addJira(DB, await jiraReq);
       $("h-notice").hidden = true;
       if (DB.warnings.length) notice(DB.warnings.map(esc).join("<br>"));
       fillFilters();
       $("h-meta").textContent =
         `${DB.esc.length.toLocaleString()} escalation events · ${DB.cases.length.toLocaleString()} cases · ` +
-        `${DB.surveys.length.toLocaleString()} surveys · ${monthLabel(DB.months[0])} – ${monthLabel(DB.months[DB.months.length - 1])} · ` +
+        `${DB.surveys.length.toLocaleString()} surveys · ${DB.jira.length.toLocaleString()} Jira tickets · ${monthLabel(DB.months[0])} – ${monthLabel(DB.months[DB.months.length - 1])} · ` +
         `loaded ${new Date().toLocaleTimeString()}`;
       renderAll();
     } catch (e) {
@@ -198,7 +204,36 @@
     }
     const months = [];
     for (let d = new Date(new Date(minT).getFullYear(), new Date(minT).getMonth(), 1); d.getTime() <= maxT; d.setMonth(d.getMonth() + 1)) months.push(monthKey(d.getTime()));
-    return { esc, cases, surveys, names, months, maxT, escalatedCases: new Set(esc.map((e) => e.case)), warnings };
+    const caseAcct = new Map();
+    for (const list of [cases, esc, surveys]) for (const x of list) { const c = x.case.replace(/^0+/, ""); if (c && !caseAcct.has(c)) caseAcct.set(c, x.acct); }
+    return { esc, cases, surveys, jira: [], names, months, maxT, escalatedCases: new Set(esc.map((e) => e.case)), warnings,
+      acctRegion, acctSub, subRegion, caseAcct };
+  }
+
+  // Jira tickets come from the server. Match each to an account by its account/company field,
+  // or else through its SFDC case number (looked up in the cases tab).
+  function addJira(DB, j) {
+    if (!j || j.configured === false) { DB.warnings.push("Jira isn't connected on the server (JIRA_URL / JIRA_TOKEN in .env), so Jira tickets aren't counted."); return; }
+    if (j.error) { DB.warnings.push(`Couldn't load Jira tickets: ${j.error}`); return; }
+    const c = Object.fromEntries(j.columns.map((n, i) => [n, i]));
+    let unmatched = 0;
+    for (const r of j.rows) {
+      const t = r[c.created]; if (!t || t < MIN_T || t >= MAX_T) continue;
+      let acct = keyOf(r[c.account]);
+      if ((!acct || !DB.names.has(acct)) && r[c.case] && DB.caseAcct.has(r[c.case])) acct = DB.caseAcct.get(r[c.case]);
+      if (!acct) { unmatched++; continue; }
+      if (!DB.names.has(acct)) DB.names.set(acct, String(r[c.account]).trim());
+      const x = { acct, t, key: r[c.key], url: `${j.base}/browse/${r[c.key]}`, project: r[c.project], kind: r[c.kind],
+        type: r[c.type], status: r[c.status] || "Unknown", priority: r[c.priority] || "None", case: r[c.case] || "",
+        resolved: r[c.resolved], summary: r[c.summary], engagement: r[c.engagement] };
+      x.subregion = DB.acctSub.get(acct) || "Unknown";
+      x.region = DB.acctRegion.get(acct) || DB.subRegion.get(x.subregion) || "Unknown";
+      x.account = DB.names.get(acct);
+      x.month = monthKey(t);
+      DB.jira.push(x);
+    }
+    if (unmatched) DB.warnings.push(`${unmatched.toLocaleString()} Jira tickets have no account name or known SFDC case, so they aren't counted.`);
+    if (j.truncated) DB.warnings.push("Jira returned the maximum number of tickets; older ones may be missing (narrow HEAT_JIRA_JQL).");
   }
 
   // ---------------- shared filters ----------------
@@ -218,7 +253,7 @@
     $("f-from").value = DB.months.includes(saved.from) ? saved.from : DB.months[0];
     $("f-to").value = DB.months[DB.months.length - 1];
     const regions = new Set();
-    for (const list of [DB.esc, DB.cases, DB.surveys]) for (const x of list) regions.add(x.region);
+    for (const list of [DB.esc, DB.cases, DB.surveys, DB.jira]) for (const x of list) regions.add(x.region);
     const sorted = [...regions].sort();
     $("f-region").innerHTML = `<option value="">All regions</option>` + sorted.map((r) => `<option>${esc(r)}</option>`).join("");
     $("f-region").value = sorted.includes(saved.region) ? saved.region : "";
@@ -287,17 +322,37 @@
     },
   };
 
+  EXPLORERS.jira = {
+    data: () => DB.jira,
+    measures: {
+      tickets: { label: "Jira tickets", init: () => ({ n: 0 }), add: (a) => a.n++, val: (a) => a.n },
+      open: { label: "Open Jira tickets", filter: (x) => !x.resolved, init: () => ({ n: 0 }), add: (a) => a.n++, val: (a) => a.n },
+      points: { label: "Jira heat points", init: () => ({ n: 0 }), add: (a, x) => { a.n += jiraPoints(x.kind); }, val: (a) => a.n },
+    },
+    fields: { account: "Account", subregion: "Subregion", region: "Region", kind: "Ticket type", project: "Project", status: "Status", priority: "Priority", month: "Month" },
+    def: { measure: "tickets", group: "account", split: "kind" },
+    kpis: (rows) => {
+      const n = (k) => rows.filter((x) => x.kind === k || (k === "RME" && x.project === "RME")).length;
+      const open = rows.filter((x) => !x.resolved).length;
+      return [["Jira tickets", rows.length.toLocaleString(), `${open.toLocaleString()} still open`], ["TH", n("TH").toLocaleString(), "escalation team"],
+        ["ONCALL", n("ONCALL").toLocaleString(), "DevEx"], ["RME", n("RME").toLocaleString(), `${n("RME (SM)")} SM · ${n("RME (RM)")} RM`]];
+    },
+  };
+  const KIND_COLORS = { TH: "#0e8a96", ONCALL: "#7c5cd6", "RME (SM)": "#e0832f", "RME (RM)": "#d64545", RME: "#b7791f" };
+
   function fieldVal(x, field, f) {
     if (field === "band") return band(x, f);
     return x[field] || "Unknown";
   }
   function splitOrder(field, values, totals) {
-    if (field === "month" || field === "priority") return [...values].sort();
+    if (field === "month" || (field === "priority" && [...values].every((v) => /^P\d$/.test(v)))) return [...values].sort();
+    if (field === "kind") return ["TH", "ONCALL", "RME (SM)", "RME (RM)", "RME"].filter((v) => values.has(v)).concat([...values].filter((v) => !(v in KIND_COLORS)));
     if (field === "band") return ["Low (≤ threshold)", "Passive", "Promoter"].filter((v) => values.has(v));
     return [...values].sort((a, b) => (totals.get(b) || 0) - (totals.get(a) || 0));
   }
   function splitColor(field, v, i) {
-    if (field === "priority") return PRIO_COLORS[v] || "var(--muted)";
+    if (field === "priority") return PRIO_COLORS[v] || PALETTE[i % PALETTE.length];
+    if (field === "kind") return KIND_COLORS[v] || PALETTE[i % PALETTE.length];
     if (field === "band") return BAND_COLORS[v];
     return PALETTE[i % PALETTE.length];
   }
@@ -415,11 +470,11 @@
     const get = (x) => {
       const k = level === "account" ? x.acct : x[level] || "Unknown";
       if (!E.has(k)) E.set(k, { key: k, label: level === "account" ? x.account : k, region: x.region,
-        escCases: new Set(), p1: 0, aged: 0, low: 0, lowPts: 0, cases: 0, surveys: 0, months: new Map() });
+        escCases: new Set(), p1: 0, aged: 0, low: 0, lowPts: 0, jira: 0, jiraPts: 0, cases: 0, surveys: 0, months: new Map() });
       return E.get(k);
     };
     const addMonth = (e, mo, s, pts) => {
-      if (!e.months.has(mo)) e.months.set(mo, { esc: 0, p1: 0, aged: 0, low: 0, pts: 0 });
+      if (!e.months.has(mo)) e.months.set(mo, { esc: 0, p1: 0, aged: 0, low: 0, jira: 0, pts: 0 });
       const b = e.months.get(mo); b[s] += pts; b.pts += pts;
     };
     const drill = heatState.drill;
@@ -437,11 +492,15 @@
       const e = get(x); e.surveys++;
       if (x.min <= f.low) { const pts = lowPoints(x, f); e.low++; e.lowPts += pts; addMonth(e, x.month, "low", pts); }
     }
+    for (const x of DB.jira) if (ok(x)) {
+      const e = get(x), pts = jiraPoints(x.kind);
+      e.jira++; e.jiraPts += pts; addMonth(e, x.month, "jira", pts);
+    }
     const list = [...E.values()];
     for (const e of list) {
       e.esc = e.escCases.size;
       e.pEsc = e.esc * points.esc; e.pP1 = e.p1 * points.p1; e.pAged = e.aged * points.aged;
-      e.points = e.pEsc + e.pP1 + e.pAged + e.lowPts;
+      e.points = e.pEsc + e.pP1 + e.pAged + e.lowPts + e.jiraPts;
     }
     list.sort((a, b) => b.points - a.points || b.esc - a.esc);
     list.forEach((e, i) => { e.rank = i + 1; });
@@ -461,7 +520,8 @@
     $("hm-sub").textContent = `${withPts.length.toLocaleString()} ${lvlName.toLowerCase()}s with points · ${monthLabel(f.from)} – ${monthLabel(f.to)}` +
       (level === "account" ? " · click a row for details" : " · click a row to drill down");
     $("hm-explain").innerHTML = `Heat points = escalated cases × ${points.esc} + P1 cases × ${points.p1} + aged cases × ${points.aged} + ` +
-      `for each low survey ${points.low} + ${points.lowsev} per point below ${f.low} (a score of 0 earns ${points.low + points.lowsev * f.low}).`;
+      `for each low survey ${points.low} + ${points.lowsev} per point below ${f.low} (a score of 0 earns ${points.low + points.lowsev * f.low}) + ` +
+      `Jira tickets: TH ${points.jTH}, ONCALL ${points.jONCALL}, RME (SM) ${points.jRMESM}, RME (RM) ${points.jRMERM}.`;
     const chip = $("hm-chip");
     chip.hidden = !heatState.drill;
     if (heatState.drill) {
@@ -478,11 +538,11 @@
       head = months.map((mo) => `<th class="num">${monthLabel(mo)}</th>`).join("");
       rowCells = (e) => months.map((mo) => {
         const b = e.months.get(mo), v = b ? b.pts : 0;
-        const t = b ? `${monthLabel(mo)}: ${Math.round(v)} pts (escalations ${b.esc}, P1 ${b.p1}, aged ${b.aged}, low surveys ${Math.round(b.low)})` : "";
+        const t = b ? `${monthLabel(mo)}: ${Math.round(v)} pts (escalations ${b.esc}, P1 ${b.p1}, aged ${b.aged}, low surveys ${Math.round(b.low)}, Jira ${b.jira})` : "";
         return `<td class="cell${v ? "" : " zero"}" title="${t}" style="${v ? `background: color-mix(in srgb, var(--sig-esc) ${Math.round((v / cellMax) * 60)}%, transparent)` : ""}">${v ? Math.round(v) : "·"}</td>`;
       }).join("");
     } else {
-      const sigs = [["esc", "Escalated", "pEsc"], ["p1", "P1", "pP1"], ["aged", "Aged", "pAged"], ["low", "Low surveys", "lowPts"]];
+      const sigs = [["esc", "Escalated", "pEsc"], ["p1", "P1", "pP1"], ["aged", "Aged", "pAged"], ["low", "Low surveys", "lowPts"], ["jira", "Jira", "jiraPts"]];
       const sigMax = Object.fromEntries(sigs.map(([s, , p]) => [s, maxOf(shown.map((e) => e[p]), 1)]));
       head = sigs.map(([s, l]) => `<th class="num sig-col"><span class="sig ${s}"></span>${l}</th>`).join("") + `<th class="num">Cases</th><th class="num">Surveys</th>`;
       rowCells = (e) => sigs.map(([s, , p]) => {
@@ -512,45 +572,50 @@
   function openAccount(acct) {
     const f = filters();
     const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
-    const escs = mine(DB.esc), cases = mine(DB.cases), surveys = mine(DB.surveys);
-    const any = escs[0] || cases[0] || surveys[0]; if (!any) return;
+    const escs = mine(DB.esc), cases = mine(DB.cases), surveys = mine(DB.surveys), jiras = mine(DB.jira);
+    const any = escs[0] || cases[0] || surveys[0] || jiras[0]; if (!any) return;
     $("d-name").textContent = any.account;
     $("d-sub").textContent = `${any.region} · ${any.subregion} · ${monthLabel(f.from)} – ${monthLabel(f.to)}`;
     const escCases = new Set(escs.map((x) => x.case)).size, p1 = cases.filter((x) => x.prio === 1).length, aged = cases.filter((x) => isAged(x, f)).length;
     const lows = surveys.filter((x) => x.min <= f.low);
     const lowPts = lows.reduce((t, x) => t + lowPoints(x, f), 0);
-    const total = escCases * points.esc + p1 * points.p1 + aged * points.aged + lowPts;
+    const jiraPts = jiras.reduce((t, x) => t + jiraPoints(x.kind), 0);
+    const total = escCases * points.esc + p1 * points.p1 + aged * points.aged + lowPts + jiraPts;
     let cs = 0, cn = 0; for (const x of surveys) if (x.csat != null) { cs += x.csat; cn++; }
     const k = (label, v, s) => `<div class="card"><h2>${s ? `<span class="sig ${s}"></span>` : ""}${label}</h2><div class="value">${v}</div></div>`;
     $("d-kpis").innerHTML = k("Heat points", Math.round(total)) + k("Escalated", escCases, "esc") + k("P1", p1, "p1") + k("Aged", aged, "aged") +
-      k("Low surveys", lows.length, "low") + k("Cases", cases.length) + k("Avg CSAT", cn ? (cs / cn).toFixed(1) : "–");
+      k("Low surveys", lows.length, "low") + k("Jira", jiras.length, "jira") + k("Cases", cases.length) + k("Avg CSAT", cn ? (cs / cn).toFixed(1) : "–");
 
     const months = DB.months.filter((mo) => mo >= f.from && mo <= f.to);
-    const B = new Map(months.map((mo) => [mo, { esc: 0, p1: 0, aged: 0, low: 0 }]));
+    const B = new Map(months.map((mo) => [mo, { esc: 0, p1: 0, aged: 0, low: 0, jira: 0 }]));
+    for (const x of jiras) B.get(x.month).jira += jiraPoints(x.kind);
     const seen = new Set();
     for (const x of escs) if (!seen.has(x.case)) { seen.add(x.case); B.get(x.month).esc += points.esc; }
     for (const x of cases) { if (x.prio === 1) B.get(x.month).p1 += points.p1; if (isAged(x, f)) B.get(x.month).aged += points.aged; }
     for (const x of lows) B.get(x.month).low += lowPoints(x, f);
-    const max = maxOf([...B.values()].map((b) => b.esc + b.p1 + b.aged + b.low), 1);
-    $("d-months").innerHTML = months.map((mo) => { const b = B.get(mo); const tot = b.esc + b.p1 + b.aged + b.low;
+    const max = maxOf([...B.values()].map((b) => b.esc + b.p1 + b.aged + b.low + b.jira), 1);
+    $("d-months").innerHTML = months.map((mo) => { const b = B.get(mo); const tot = b.esc + b.p1 + b.aged + b.low + b.jira;
       return `<div class="day" title="${monthLabel(mo)}: ${Math.round(tot)} points">` +
-        ["esc", "p1", "aged", "low"].filter((s) => b[s]).map((s) => `<div class="seg ${s}" style="height:${(b[s] / max) * 100}%"></div>`).join("") +
+        ["esc", "p1", "aged", "low", "jira"].filter((s) => b[s]).map((s) => `<div class="seg ${s}" style="height:${(b[s] / max) * 100}%"></div>`).join("") +
         `<span class="val">${tot ? Math.round(tot) : ""}</span><span class="lbl">${monthLabel(mo)}</span></div>`; }).join("");
 
     const items = [], byCase = new Map();
     for (const x of escs) { if (byCase.has(x.case)) { byCase.get(x.case).n++; continue; } const it = { t: x.t, kind: "esc", n: 1, x }; byCase.set(x.case, it); items.push(it); }
     for (const x of cases) { const ag = isAged(x, f); if (x.prio === 1) items.push({ t: x.t, kind: "p1", x, aged: ag }); else if (ag) items.push({ t: x.t, kind: "aged", x }); }
     for (const x of lows) items.push({ t: x.t, kind: "low", x });
+    for (const x of jiras) items.push({ t: x.t, kind: "jira", x });
     items.sort((a, b) => b.t - a.t);
     const ageTxt = (h) => (h == null ? "" : h >= 48 ? `${Math.round(h / 24)} days` : `${Math.round(h)} h`);
     $("d-timeline").innerHTML = items.slice(0, 300).map((it) => {
       const x = it.x, when = new Date(it.t).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
       if (it.kind === "esc") return `<li class="esc"><div class="when">${when}</div><div class="what">Escalation · case ${esc(x.case)}${it.n > 1 ? ` (${it.n} events)` : ""}</div><div class="meta">Owner: ${esc(x.owner)}</div></li>`;
       if (it.kind === "p1") return `<li class="p1"><div class="when">${when}</div><div class="what">${esc(x.prioText)} · case ${esc(x.case)}${DB.escalatedCases.has(x.case) ? " · escalated" : ""}</div><div class="meta">Age ${ageTxt(x.ageH)}${it.aged ? " · aged" : ""}</div></li>`;
+      if (it.kind === "jira") return `<li class="jira"><div class="when">${when}</div><div class="what"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.key)}</a> · ${esc(x.kind)} · ${esc(x.status)}</div>` +
+        `<div class="meta">${esc(x.summary)}${x.case ? ` · case ${esc(x.case)}` : ""}</div></li>`;
       if (it.kind === "aged") return `<li class="aged"><div class="when">${when}</div><div class="what">Aged case ${esc(x.case)} · ${esc(x.prioText)}</div><div class="meta">Age ${ageTxt(x.ageH)}</div></li>`;
       return `<li class="low"><div class="when">${when}</div><div class="what">Low survey ${esc(x.survey)} · case ${esc(x.case)} · lowest ${x.min}/10</div>` +
         `<div class="meta">${x.scores.map(([h, v]) => `${esc(h)}: ${v}`).join(" · ")}</div>${x.comment ? `<div class="comment">“${esc(x.comment)}”</div>` : ""}</li>`;
-    }).join("") || `<li>No escalations, P1s, aged cases or low surveys in this period.</li>`;
+    }).join("") || `<li>No escalations, P1s, aged cases, low surveys or Jira tickets in this period.</li>`;
     $("drawer").hidden = false; $("d-bg").hidden = false; $("drawer").scrollTop = 0;
   }
   const closeDrawer = () => { $("drawer").hidden = true; $("d-bg").hidden = true; };

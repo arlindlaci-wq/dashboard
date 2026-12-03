@@ -4,9 +4,10 @@
   --sig-aged: #7c5cd6;
   --sig-low: #b7791f;
   --heat-0: #eceff3;
+  --sig-jira: #0e8a96;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --sig-esc: #ef6b6b; --sig-p1: #f08a4b; --sig-aged: #a08cf0; --sig-low: #e0b04a; --heat-0: #262c34; }
+  :root { --sig-esc: #ef6b6b; --sig-p1: #f08a4b; --sig-aged: #a08cf0; --sig-low: #e0b04a; --heat-0: #262c34; --sig-jira: #3fc1cc; }
 }
 
 header .actions { flex-wrap: wrap; justify-content: flex-end; }
@@ -104,3 +105,7 @@ tr.click { cursor: pointer; }
 .tab-panel { display: grid; gap: 16px; }
 .tab-panel { grid-template-columns: minmax(0, 1fr); }
 .heatbar b { width: auto; min-width: 3.2em; white-space: nowrap; }
+.sig.jira { background: var(--sig-jira); }
+#d-months .seg.jira { background: var(--sig-jira); }
+.timeline li.jira { border-left-color: var(--sig-jira); }
+.timeline a { color: var(--accent); font-weight: 600; text-decoration: none; }

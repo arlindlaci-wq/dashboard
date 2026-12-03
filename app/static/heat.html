@@ -24,6 +24,7 @@
   <button role="tab" data-tab="esc">Escalations</button>
   <button role="tab" data-tab="cases">Cases</button>
   <button role="tab" data-tab="surveys">Surveys</button>
+  <button role="tab" data-tab="jira">Jira</button>
   <button role="tab" data-tab="heat">Heat map</button>
 </nav>
 
@@ -42,6 +43,7 @@
   <div class="tab-panel" data-panel="esc" hidden></div>
   <div class="tab-panel" data-panel="cases" hidden></div>
   <div class="tab-panel" data-panel="surveys" hidden></div>
+  <div class="tab-panel" data-panel="jira" hidden></div>
 
   <div class="tab-panel" data-panel="heat" hidden>
     <section class="card controls">
@@ -71,6 +73,10 @@
           <label>Aged case <input data-p="aged" type="number" min="0" max="50" step="0.5"></label>
           <label>Low survey <input data-p="low" type="number" min="0" max="50" step="0.5"></label>
           <label>+ per point below threshold <input data-p="lowsev" type="number" min="0" max="10" step="0.5"></label>
+          <label>Jira TH <input data-p="jTH" type="number" min="0" max="50" step="0.5"></label>
+          <label>Jira ONCALL <input data-p="jONCALL" type="number" min="0" max="50" step="0.5"></label>
+          <label>Jira RME (SM) <input data-p="jRMESM" type="number" min="0" max="50" step="0.5"></label>
+          <label>Jira RME (RM) <input data-p="jRMERM" type="number" min="0" max="50" step="0.5"></label>
           <button class="btn" id="hm-preset" type="button">Reset</button>
         </div>
         <p class="meta" id="hm-explain"></p>
@@ -92,7 +98,7 @@
   </div>
   <div class="grid mini" id="d-kpis"></div>
   <div class="card flat"><h2>Points per month</h2><div id="d-months" class="days"></div>
-    <span class="legend"><span><span class="sig esc"></span>Escalations</span><span><span class="sig p1"></span>P1</span><span><span class="sig aged"></span>Aged</span><span><span class="sig low"></span>Low surveys</span></span>
+    <span class="legend"><span><span class="sig esc"></span>Escalations</span><span><span class="sig p1"></span>P1</span><span><span class="sig aged"></span>Aged</span><span><span class="sig low"></span>Low surveys</span><span><span class="sig jira"></span>Jira</span></span>
   </div>
   <h2 class="tl-title">Timeline</h2>
   <ol class="timeline" id="d-timeline"></ol>

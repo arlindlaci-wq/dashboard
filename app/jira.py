@@ -70,16 +70,22 @@ class Jira:
             self._region_field_id = match["id"] if match else ""
         return self._region_field_id
 
-    def _search(self, fields):
+    def field_ids(self):
+        """Map of field name -> field id (e.g. 'Company Name' -> 'customfield_12345'), cached."""
+        if getattr(self, "_field_ids", None) is None:
+            self._field_ids = {f.get("name"): f.get("id") for f in self._get("/rest/api/2/field")}
+        return self._field_ids
+
+    def _search(self, fields, jql=None, limit=2000, page_size=100):
         issues, start = [], 0
         while True:
             page = self._get(
                 "/rest/api/2/search",
-                {"jql": self.jql, "fields": ",".join(fields), "startAt": start, "maxResults": 100},
+                {"jql": jql or self.jql, "fields": ",".join(fields), "startAt": start, "maxResults": page_size},
             )
             issues += page.get("issues", [])
             start += len(page.get("issues", []))
-            if not page.get("issues") or start >= page.get("total", 0) or start >= 2000:
+            if not page.get("issues") or start >= page.get("total", 0) or start >= limit:
                 return issues
 
     def summary(self, force=False):

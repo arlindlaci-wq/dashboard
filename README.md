@@ -71,9 +71,13 @@ Per customer (matched on Account Name) and period it counts four signals:
 | P1 cases | Initial Priority | Initial Priority starts with P1 |
 | Aged cases | Initial Priority | Age (hours) ≥ 30 days |
 | Low surveys | Surveys | lowest of the 0–10 scores ≤ 6 |
+| Jira tickets | Jira (server-side) | TH 3, ONCALL 4, RME (SM) 6, RME (RM) 8 points |
 
 Each signal is scaled 0–1 across customers and combined with weights (default 3 / 2 / 1 / 2) into a 0–100 heat score.
 Thresholds, weights and count-vs-rate scoring can be changed on the page.
+
+Jira tickets (`project in (TH, ONCALL, RME)`, override with `HEAT_JIRA_JQL`) are fetched by the server with
+`JIRA_URL` / `JIRA_TOKEN` and matched to accounts by *SFDC Account Name* / *Company Name*, or else by *SFDC Case #*.
 
 Setup:
 1. In the Dashboard Data sheet: **Extensions → Apps Script**, paste `apps-script/HeatData.gs`, save.
