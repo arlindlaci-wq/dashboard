@@ -1,5 +1,7 @@
 """Dashboard backend: serves the web page and a small JSON API."""
+import hashlib
 import os
+import re
 import platform
 import shutil
 import socket
@@ -8,7 +10,7 @@ from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.heat_jira import HeatJira
@@ -76,14 +78,30 @@ def _cpu_percent(interval=0.2):
     return round(100 * (1 - (i2 - i1) / dt), 1) if dt else 0.0
 
 
+def _page(name):
+    """Serve an HTML page with ?v=<content hash> on its /static/*.js|css links, so a browser
+    can never combine a new page with an old cached script after an update."""
+    def stamp(m):
+        path = os.path.join(STATIC, m.group(1))
+        try:
+            with open(path, "rb") as f:
+                v = hashlib.sha1(f.read()).hexdigest()[:10]
+        except OSError:
+            return m.group(0)
+        return f'/static/{m.group(1)}?v={v}"'
+    with open(os.path.join(STATIC, name), encoding="utf-8") as f:
+        html = re.sub(r'/static/([\w.-]+\.(?:js|css))"', stamp, f.read())
+    return HTMLResponse(html)
+
+
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    return _page("index.html")
 
 
 @app.get("/heat")
 def heat():
-    return FileResponse(os.path.join(STATIC, "heat.html"))
+    return _page("heat.html")
 
 
 @app.get("/api/health")

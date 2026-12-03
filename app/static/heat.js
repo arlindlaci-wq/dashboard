@@ -635,7 +635,7 @@
   function renderCurrent() {
     if (!DB) return;
     try {
-      if (currentTab === "heat") renderHeat(); else renderExplorer(currentTab);
+      if (currentTab === "heat") renderHeat(); else if (EXPLORERS[currentTab]) renderExplorer(currentTab);
     } catch (e) { console.error(e); notice(`<strong>Something went wrong drawing this view:</strong> ${esc(e.message)}`, true); }
   }
   function renderAll() {
