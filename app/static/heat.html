@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/heat.css">
 </head>
-<body>
+<body class="wide">
 <header>
   <div>
     <h1>Customer Heat</h1>
@@ -100,7 +100,13 @@
   <div class="card flat"><h2>Points per month</h2><div id="d-months" class="days"></div>
     <span class="legend"><span><span class="sig esc"></span>Escalations</span><span><span class="sig p1"></span>P1</span><span><span class="sig aged"></span>Aged</span><span><span class="sig low"></span>Low surveys</span><span><span class="sig jira"></span>Jira</span></span>
   </div>
-  <h2 class="tl-title">Timeline</h2>
+  <div class="row tl-title">
+    <h2>Case timeline <span class="count" id="d-count"></span></h2>
+    <select id="d-mode" class="btn" aria-label="Which cases">
+      <option value="signals">Cases with signals</option>
+      <option value="all">All cases</option>
+    </select>
+  </div>
   <ol class="timeline" id="d-timeline"></ol>
 </aside>
 

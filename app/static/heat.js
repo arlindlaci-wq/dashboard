@@ -599,25 +599,93 @@
         ["esc", "p1", "aged", "low", "jira"].filter((s) => b[s]).map((s) => `<div class="seg ${s}" style="height:${(b[s] / max) * 100}%"></div>`).join("") +
         `<span class="val">${tot ? Math.round(tot) : ""}</span><span class="lbl">${monthLabel(mo)}</span></div>`; }).join("");
 
-    const items = [], byCase = new Map();
-    for (const x of escs) { if (byCase.has(x.case)) { byCase.get(x.case).n++; continue; } const it = { t: x.t, kind: "esc", n: 1, x }; byCase.set(x.case, it); items.push(it); }
-    for (const x of cases) { const ag = isAged(x, f); if (x.prio === 1) items.push({ t: x.t, kind: "p1", x, aged: ag }); else if (ag) items.push({ t: x.t, kind: "aged", x }); }
-    for (const x of lows) items.push({ t: x.t, kind: "low", x });
-    for (const x of jiras) items.push({ t: x.t, kind: "jira", x });
-    items.sort((a, b) => b.t - a.t);
-    const ageTxt = (h) => (h == null ? "" : h >= 48 ? `${Math.round(h / 24)} days` : `${Math.round(h)} h`);
-    $("d-timeline").innerHTML = items.slice(0, 300).map((it) => {
-      const x = it.x, when = new Date(it.t).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-      if (it.kind === "esc") return `<li class="esc"><div class="when">${when}</div><div class="what">Escalation · case ${esc(x.case)}${it.n > 1 ? ` (${it.n} events)` : ""}</div><div class="meta">Owner: ${esc(x.owner)}</div></li>`;
-      if (it.kind === "p1") return `<li class="p1"><div class="when">${when}</div><div class="what">${esc(x.prioText)} · case ${esc(x.case)}${DB.escalatedCases.has(x.case) ? " · escalated" : ""}</div><div class="meta">Age ${ageTxt(x.ageH)}${it.aged ? " · aged" : ""}</div></li>`;
-      if (it.kind === "jira") return `<li class="jira"><div class="when">${when}</div><div class="what"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.key)}</a> · ${esc(x.kind)} · ${esc(x.status)}</div>` +
-        `<div class="meta">${esc(x.summary)}${x.case ? ` · case ${esc(x.case)}` : ""}</div></li>`;
-      if (it.kind === "aged") return `<li class="aged"><div class="when">${when}</div><div class="what">Aged case ${esc(x.case)} · ${esc(x.prioText)}</div><div class="meta">Age ${ageTxt(x.ageH)}</div></li>`;
-      return `<li class="low"><div class="when">${when}</div><div class="what">Low survey ${esc(x.survey)} · case ${esc(x.case)} · lowest ${x.min}/10</div>` +
-        `<div class="meta">${x.scores.map(([h, v]) => `${esc(h)}: ${v}`).join(" · ")}</div>${x.comment ? `<div class="comment">“${esc(x.comment)}”</div>` : ""}</li>`;
-    }).join("") || `<li>No escalations, P1s, aged cases, low surveys or Jira tickets in this period.</li>`;
+    drawerAcct = acct;
+    renderThreads(acct, f);
     $("drawer").hidden = false; $("d-bg").hidden = false; $("drawer").scrollTop = 0;
   }
+  // ---------------- per-case story ("threads") in the account drawer ----------------
+  let drawerAcct = null;
+  const normCase = (c) => String(c || "").replace(/^0+/, "");
+  const fmtWhen = (t) => new Date(t).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const fmtDay = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const ageTxt = (h) => (h == null ? "" : h >= 48 ? `${Math.round(h / 24)} days` : `${Math.round(h)} h`);
+  const jiraLink = (x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.key)}</a>`;
+
+  function buildThreads(acct, f) {
+    const T = new Map();
+    const thread = (key, init) => {
+      if (!T.has(key)) T.set(key, { key, steps: [], flags: new Set(), pts: 0, jira: [], ...init });
+      return T.get(key);
+    };
+    const all = (list) => list.filter((x) => x.acct === acct);
+    for (const x of all(DB.cases)) {
+      const th = thread(normCase(x.case) || `case:${x.t}`, { caseNo: x.case });
+      th.c = x;
+      th.steps.push({ t: x.t, kind: "open", html: `Case opened · <b>${esc(x.prioText || x.priority)}</b>`, real: true });
+      if (x.prio === 1) { th.flags.add("p1"); th.pts += points.p1; }
+      if (isAged(x, f)) {
+        th.flags.add("aged"); th.pts += points.aged;
+        if (x.t + f.agedH * 36e5 <= Date.now()) th.steps.push({ t: x.t + f.agedH * 36e5, kind: "aged", html: `Still open after ${Math.round(f.agedH / 24)} days (aged) · total age ${ageTxt(x.ageH)}` });
+      }
+    }
+    const escN = new Map();
+    for (const x of all(DB.esc).sort((a, b) => a.t - b.t)) {
+      const key = normCase(x.case); if (!key) continue;
+      const th = thread(key, { caseNo: x.case });
+      const n = (escN.get(key) || 0) + 1; escN.set(key, n);
+      if (n === 1) { th.flags.add("esc"); th.pts += points.esc; }
+      th.steps.push({ t: x.t, kind: "esc", html: `Case escalated${n > 1 ? ` again (#${n})` : ""} · owner ${esc(x.owner)}`, real: true });
+    }
+    for (const x of all(DB.jira)) {
+      const key = normCase(x.case) || `jira:${x.key}`;
+      const th = thread(key, x.case ? { caseNo: x.case } : { jiraOnly: x });
+      th.flags.add("jira"); th.jira.push(x); th.pts += jiraPoints(x.kind);
+      th.steps.push({ t: x.t, kind: "jira", html: `${jiraLink(x)} opened · ${esc(x.kind)}${x.priority && x.priority !== "None" ? ` · ${esc(x.priority)}` : ""}` +
+        `<div class="meta">${esc(x.summary)}</div>`, real: true });
+      if (x.resolved) th.steps.push({ t: x.resolved, kind: "jira-closed", html: `${jiraLink(x)} closed · ${esc(x.status)}`, real: true });
+    }
+    for (const x of all(DB.surveys)) {
+      const th = thread(normCase(x.case) || `survey:${x.survey}`, { caseNo: x.case });
+      const low = x.min <= f.low;
+      if (low) { th.flags.add("low"); th.pts += lowPoints(x, f); }
+      th.steps.push({ t: x.t, kind: low ? "low" : "survey", real: true,
+        html: `Survey ${esc(x.survey)} · lowest <b>${x.min}/10</b>${low ? " (low)" : ""}` +
+          `<div class="meta">${x.scores.map(([h, v]) => `${esc(h)}: ${v}`).join(" · ")}</div>` +
+          (x.comment ? `<div class="comment">“${esc(x.comment)}”</div>` : "") });
+    }
+    const list = [];
+    for (const th of T.values()) {
+      th.steps.sort((a, b) => a.t - b.t);
+      const real = th.steps.filter((s) => s.real);
+      th.inPeriod = real.some((s) => { const m = monthKey(s.t); return m >= f.from && m <= f.to; });
+      th.last = real.length ? real[real.length - 1].t : 0;
+      th.first = th.steps[0] ? th.steps[0].t : 0;
+      if (th.inPeriod) list.push(th);
+    }
+    list.sort((a, b) => b.last - a.last);
+    return list;
+  }
+
+  function renderThreads(acct, f) {
+    const mode = $("d-mode").value;
+    const all = buildThreads(acct, f);
+    const list = mode === "all" ? all : all.filter((th) => th.flags.size);
+    const TAGS = { esc: "Escalated", p1: "P1", aged: "Aged", low: "Low survey", jira: "Jira" };
+    $("d-count").textContent = `${list.length.toLocaleString()} of ${all.length.toLocaleString()} cases`;
+    $("d-timeline").innerHTML = list.slice(0, 200).map((th) => {
+      let title;
+      if (th.jiraOnly) title = `${jiraLink(th.jiraOnly)} · ${esc(th.jiraOnly.kind)} <span class="meta">· no case number</span>`;
+      else if (th.c) title = `Case ${esc(th.caseNo)} · ${esc(th.c.priority)} <span class="meta">· opened ${fmtDay(th.c.t)}${th.c.ageH != null ? ` · age ${ageTxt(th.c.ageH)}` : ""}</span>`;
+      else title = `Case ${esc(th.caseNo)} <span class="meta">· not in the cases tab (opened before the data starts?)</span>`;
+      const tags = [...th.flags].map((s) => `<span class="ttag ${s}">${TAGS[s]}${s === "jira" && th.jira.length > 1 ? ` ×${th.jira.length}` : ""}</span>`).join("");
+      return `<li class="thread">
+        <div class="th-head"><div class="th-title">${title}</div><div class="th-tags">${tags}${th.pts ? `<span class="th-pts">${Math.round(th.pts)} pts</span>` : ""}</div></div>
+        <ol class="steps">${th.steps.map((st) => `<li class="step ${st.kind}"><span class="when">${fmtWhen(st.t)}</span><div class="what">${st.html}</div></li>`).join("")}</ol>
+      </li>`;
+    }).join("") || `<li class="empty">${mode === "all" ? "No cases in this period." : "No cases with escalations, P1s, aged cases, low surveys or Jira tickets in this period."}</li>`;
+    if (list.length > 200) $("d-timeline").insertAdjacentHTML("beforeend", `<li class="meta">Showing the 200 most recent of ${list.length}.</li>`);
+  }
+
   const closeDrawer = () => { $("drawer").hidden = true; $("d-bg").hidden = true; };
 
   // ---------------- tabs & wiring ----------------
@@ -669,6 +737,7 @@
       const h = e.target.closest("[data-heat]"); if (h) return heatRowClick(h.dataset.heat);
     });
     $("d-close").addEventListener("click", closeDrawer);
+    $("d-mode").addEventListener("change", () => { if (drawerAcct) renderThreads(drawerAcct, filters()); });
     $("d-bg").addEventListener("click", closeDrawer);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
     $("h-refresh").addEventListener("click", load);
