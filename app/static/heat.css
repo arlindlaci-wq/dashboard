@@ -151,3 +151,7 @@ body.wide header, body.wide .tabs, body.wide main { max-width: min(1900px, 100%)
 .timeline .steps li.step { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 4px 0 8px 12px; grid-template-columns: 11.5em 1fr; }
 .timeline .steps .what { font-weight: 400; }
 @media (max-width: 520px) { .timeline .steps li.step { grid-template-columns: 1fr; } }
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable:hover { color: var(--text); }
+th.sortable.sorted { color: var(--accent); }
+th.sortable .arrow { display: inline-block; width: 1em; font-size: .7em; margin-left: 2px; }

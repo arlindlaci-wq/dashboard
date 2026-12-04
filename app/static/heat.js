@@ -376,7 +376,41 @@
       renderCurrent();
     }));
     q("search").addEventListener("input", renderCurrent);
+    onSortClick("x-" + name, q("head"), renderCurrent);
     X.q = q;
+  }
+
+  // ---------------- sortable columns ----------------
+  const sortState = store.get("sort", {});
+  const sortTh = (table, key, label, cls = "") => {
+    const st = sortState[table], on = st && st.key === key;
+    const first = ["rank", "label", "g", "region"].includes(key) ? 1 : -1;
+    return `<th class="sortable ${cls}${on ? " sorted" : ""}" data-sort="${esc(key)}" data-first="${first}" title="Sort by this column">${label}<span class="arrow">${on ? (st.dir > 0 ? "▲" : "▼") : ""}</span></th>`;
+  };
+  function applySort(table, list, getter) {
+    const st = sortState[table];
+    if (!st || !st.key) return list;
+    const val = getter(st.key);
+    return [...list].sort((a, b) => {
+      const x = val(a), y = val(b);
+      if (x == null || x === "") return y == null || y === "" ? 0 : 1;
+      if (y == null || y === "") return -1;
+      const c = typeof x === "string" ? x.localeCompare(y, undefined, { numeric: true, sensitivity: "base" }) : x - y;
+      return c * st.dir;
+    });
+  }
+  function onSortClick(tableId, thead, rerender) {
+    thead.addEventListener("click", (ev) => {
+      const th = ev.target.closest("th[data-sort]"); if (!th) return;
+      const table = typeof tableId === "function" ? tableId() : tableId;
+      const key = th.dataset.sort, st = sortState[table];
+      if (key === "rank") delete sortState[table];
+      else if (st && st.key === key) {
+        if (st.dir === th.dataset.first * -1) delete sortState[table]; // third click: back to default order
+        else st.dir = -st.dir;
+      } else sortState[table] = { key, dir: +th.dataset.first };
+      store.set("sort", sortState); rerender();
+    });
   }
 
   function renderExplorer(name) {
@@ -437,8 +471,11 @@
     if (m.avg) list = list.filter((r) => r.n >= 3).sort((a, b) => a.total - b.total);
     else list.sort((a, b) => b.total - a.total);
     list.forEach((r, i) => { r.rank = i + 1; });
-    const shown = list.filter((r) => !sq || keyOf(r.g).includes(sq)).slice(0, top);
     const cellVal = (r, c) => { const a = r.e.cells.get(c); return a ? m.val(a) : (m.avg ? null : 0); };
+    const tid = "x-" + name;
+    if (sortState[tid] && sortState[tid].key.startsWith("c:") && !cols.includes(sortState[tid].key.slice(2))) delete sortState[tid];
+    list = applySort(tid, list, (k) => k === "g" ? (r) => r.g : k === "region" ? (r) => r.e.region : k === "total" ? (r) => r.total : (r) => cellVal(r, k.slice(2)));
+    const shown = list.filter((r) => !sq || keyOf(r.g).includes(sq)).slice(0, top);
     const cellMax = m.avg ? 10 : maxOf(shown.flatMap((r) => cols.map((c) => cellVal(r, c))), 1);
     const totMax = m.avg ? 10 : maxOf(shown.map((r) => r.total), 1);
     const fmt = (v) => (v == null ? "·" : m.avg ? v.toFixed(1) : v ? v.toLocaleString() : "·");
@@ -451,8 +488,8 @@
     q("table-title").textContent = `${m.label} by ${gName}${split ? ` and ${X.fields[split].toLowerCase()}` : ""}`;
     q("table-sub").textContent = `${list.length.toLocaleString()} ${gName}s` + (m.avg ? " with ≥ 3 surveys, lowest average first" : "") + (tooMany ? " · first 14 columns shown" : "");
     const showRegion = group === "account" || group === "subregion";
-    q("head").innerHTML = `<tr><th class="num">#</th><th>${X.fields[group]}</th>${showRegion ? "<th>Region</th>" : ""}` +
-      cols.map((c) => `<th class="num">${esc(splitLabel(split, c))}</th>`).join("") + `<th>Total</th></tr>`;
+    q("head").innerHTML = `<tr>${sortTh(tid, "rank", "#", "num")}${sortTh(tid, "g", esc(X.fields[group]))}${showRegion ? sortTh(tid, "region", "Region") : ""}` +
+      cols.map((c) => sortTh(tid, "c:" + c, esc(splitLabel(split, c)), "num")).join("") + `${sortTh(tid, "total", "Total")}</tr>`;
     q("body").innerHTML = shown.map((r) => `<tr${group === "account" ? ` data-acct="${esc(keyOf(r.g))}" class="click"` : ""}>
       <td class="num meta">${r.rank}</td><td class="name" title="${esc(r.g)}">${esc(r.g)}</td>
       ${showRegion ? `<td class="nowrap">${esc(r.e.region)}</td>` : ""}
@@ -514,7 +551,10 @@
     heatState.list = list; heatState.level = level;
     const sq = keyOf($("hm-search").value);
     const withPts = list.filter((e) => e.points > 0);
-    const shown = withPts.filter((e) => !sq || keyOf(e.label).includes(sq)).slice(0, top);
+    const HS = "heat-" + colsMode;
+    const sorted = applySort(HS, withPts, (k) => k === "label" ? (e) => e.label : k === "region" ? (e) => e.region : k === "points" ? (e) => e.points
+      : k.startsWith("m:") ? (e) => (e.months.get(k.slice(2)) || {}).pts || 0 : (e) => e[k] || 0);
+    const shown = sorted.filter((e) => !sq || keyOf(e.label).includes(sq)).slice(0, top);
     const lvlName = { account: "Account", subregion: "Subregion", region: "Region" }[level];
     $("hm-title").textContent = `Heat by ${lvlName.toLowerCase()}`;
     $("hm-sub").textContent = `${withPts.length.toLocaleString()} ${lvlName.toLowerCase()}s with points · ${monthLabel(f.from)} – ${monthLabel(f.to)}` +
@@ -535,7 +575,7 @@
     let head, rowCells;
     if (colsMode === "months") {
       const cellMax = maxOf(shown.flatMap((e) => months.map((mo) => (e.months.get(mo) || {}).pts || 0)), 1);
-      head = months.map((mo) => `<th class="num">${monthLabel(mo)}</th>`).join("");
+      head = months.map((mo) => sortTh(HS, "m:" + mo, monthLabel(mo), "num")).join("");
       rowCells = (e) => months.map((mo) => {
         const b = e.months.get(mo), v = b ? b.pts : 0;
         const t = b ? `${monthLabel(mo)}: ${Math.round(v)} pts (escalations ${b.esc}, P1 ${b.p1}, aged ${b.aged}, low surveys ${Math.round(b.low)}, Jira ${b.jira})` : "";
@@ -544,13 +584,13 @@
     } else {
       const sigs = [["esc", "Escalated", "pEsc"], ["p1", "P1", "pP1"], ["aged", "Aged", "pAged"], ["low", "Low surveys", "lowPts"], ["jira", "Jira", "jiraPts"]];
       const sigMax = Object.fromEntries(sigs.map(([s, , p]) => [s, maxOf(shown.map((e) => e[p]), 1)]));
-      head = sigs.map(([s, l]) => `<th class="num sig-col"><span class="sig ${s}"></span>${l}</th>`).join("") + `<th class="num">Cases</th><th class="num">Surveys</th>`;
+      head = sigs.map(([s, l]) => sortTh(HS, s, `<span class="sig ${s}"></span>${l}`, "num sig-col")).join("") + sortTh(HS, "cases", "Cases", "num") + sortTh(HS, "surveys", "Surveys", "num");
       rowCells = (e) => sigs.map(([s, , p]) => {
         const v = e[s], pts = e[p];
         return `<td class="cell${v ? "" : " zero"}" title="${v} → ${Math.round(pts)} points" style="${v ? `background: color-mix(in srgb, var(--sig-${s}) ${Math.round((pts / sigMax[s]) * 50)}%, transparent)` : ""}">${v || "·"}</td>`;
       }).join("") + `<td class="num">${e.cases || "·"}</td><td class="num">${e.surveys || "·"}</td>`;
     }
-    $("hm-head").innerHTML = `<tr><th class="num">#</th><th>${lvlName}</th>${showRegion ? "<th>Region</th>" : ""}<th>Heat points</th>${head}</tr>`;
+    $("hm-head").innerHTML = `<tr>${sortTh(HS, "rank", "#", "num")}${sortTh(HS, "label", lvlName)}${showRegion ? sortTh(HS, "region", "Region") : ""}${sortTh(HS, "points", "Heat points")}${head}</tr>`;
     $("hm-body").innerHTML = shown.map((e) => `<tr data-heat="${esc(e.key)}" class="click">
       <td class="num meta">${e.rank}</td><td class="name" title="${esc(e.label)}">${esc(e.label)}</td>
       ${showRegion ? `<td class="nowrap">${esc(e.region)}</td>` : ""}
@@ -729,6 +769,7 @@
     });
     ["hm-level", "hm-cols", "hm-top"].forEach((id) => $(id).addEventListener("change", () => { if (id === "hm-level") heatState.drill = null; renderHeat(); }));
     $("hm-search").addEventListener("input", renderHeat);
+    onSortClick(() => "heat-" + $("hm-cols").value, $("hm-head"), () => renderHeat());
     ["f-from", "f-to", "f-region", "f-aged", "f-low"].forEach((id) => $(id).addEventListener("change", renderAll));
     document.querySelectorAll(".tabs button").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
     document.addEventListener("click", (e) => {
