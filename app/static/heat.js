@@ -16,9 +16,10 @@
   let cfg = null, DB = null;
 
   // ---------------- loading ----------------
+  let jsonpSeq = 0;
   function loadJsonp(url) {
     return new Promise((resolve, reject) => {
-      const cb = `__heat_${Date.now()}`;
+      const cb = `__heat_${Date.now()}_${++jsonpSeq}`; // unique even for parallel requests
       const s = document.createElement("script");
       let done = false;
       const finish = (fn, v) => { if (done) return; done = true; clearTimeout(t); delete window[cb]; s.remove(); fn(v); };
@@ -32,6 +33,45 @@
       s.src = `${url}${url.includes("?") ? "&" : "?"}callback=${cb}`;
       document.body.append(s);
     });
+  }
+
+  // Big sheets: ask the script for its pages (?meta=1), then fetch them in parallel.
+  // An older script without paging answers ?meta=1 with all the data, which is used as is.
+  const withParams = (url, q) => `${url}${url.includes("?") ? "&" : "?"}${new URLSearchParams(q)}`;
+  async function loadSheet(url) {
+    const meta = await loadJsonp(withParams(url, { meta: 1 }));
+    if (!meta.meta) return meta;
+    const out = { updated: meta.updated, tabs: {} }, jobs = [];
+    for (const [key, t] of Object.entries(meta.tabs)) {
+      if (t.error) { out.tabs[key] = t; continue; }
+      out.tabs[key] = { name: t.name, headers: t.headers, rows: [], parts: [] };
+      for (let p = 0; p * meta.pageSize < t.rows; p++) jobs.push({ key, p });
+    }
+    let done = 0;
+    const progress = () => { $("h-meta").textContent = `Loading data from Google Sheets… ${done} of ${jobs.length} parts`; };
+    progress();
+    const fetchPage = async (j) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const r = await loadJsonp(withParams(url, { tab: j.key, page: j.p }));
+          if (r.error) throw new Error(r.error);
+          return r.rows;
+        } catch (e) {
+          if (attempt >= 2) throw new Error(`${meta.tabs[j.key].name}, part ${j.p + 1}: ${e.message === "signin" ? "no answer from the sheet" : e.message}`);
+        }
+      }
+    };
+    let next = 0;
+    const worker = async () => {
+      while (next < jobs.length) {
+        const j = jobs[next++];
+        out.tabs[j.key].parts[j.p] = await fetchPage(j);
+        done++; progress();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
+    for (const t of Object.values(out.tabs)) if (t.parts) { t.rows = [].concat(...t.parts); delete t.parts; }
+    return out;
   }
 
   function notice(html, bad) {
@@ -53,7 +93,7 @@
         return;
       }
       const jiraReq = fetch("/api/heat/jira", { cache: "no-store" }).then((r) => r.json()).catch((e) => ({ error: e.message }));
-      const d = await loadJsonp(cfg.heat_gsheet_url);
+      const d = await loadSheet(cfg.heat_gsheet_url);
       if (d.error) throw new Error(d.error);
       DB = parse(d);
       $("h-meta").textContent = "Loading Jira tickets…";
