@@ -18,6 +18,7 @@
 <nav class="tabs" role="tablist">
   <button role="tab" data-tab="jira">Jira</button>
   <button role="tab" data-tab="sheet">Assistance requests</button>
+  <button role="tab" data-tab="sre">SRE requests</button>
   <button role="tab" data-tab="server">Server</button>
   <a class="tab-link" href="/heat">Customer Heat →</a>
 </nav>
@@ -156,6 +157,71 @@
   </div>
 </div>
 
+<div class="tab-panel" data-panel="sre">
+  <section class="section-head">
+    <div>
+      <h3>SRE priority requests</h3>
+      <p class="meta" id="r-meta">loading…</p>
+    </div>
+    <div class="actions">
+      <select id="r-period" class="btn" aria-label="Period">
+        <option value="month">This month</option>
+        <option value="90">Last 90 days</option>
+        <option value="quarter">This quarter</option>
+        <option value="year">This year</option>
+        <option value="12m">Last 12 months</option>
+        <option value="all">All time</option>
+      </select>
+      <a id="r-link" class="btn" href="#" target="_blank" rel="noopener" hidden>Open sheet</a>
+      <button id="r-refresh" class="btn">Refresh</button>
+    </div>
+  </section>
+
+  <section class="card notice" id="r-notice" hidden></section>
+
+  <div id="r-body" hidden>
+    <section class="grid">
+      <article class="card"><h2>Requests</h2><div class="value" id="r-total">–</div><p class="meta" id="r-total-meta">–</p></article>
+      <article class="card"><h2>DU/DL</h2><div class="value" id="r-dudl">–</div><p class="meta" id="r-dudl-meta">–</p></article>
+      <article class="card"><h2>Time to acknowledge</h2><div class="value" id="r-ack">–</div><p class="meta" id="r-ack-meta">–</p></article>
+      <article class="card"><h2>Not acknowledged</h2><div class="value" id="r-noack">–</div><p class="meta" id="r-noack-meta">–</p></article>
+    </section>
+
+    <section class="card wide">
+      <div class="row"><h2>Requests per month</h2>
+        <span class="legend"><span><span class="swatch dudl"></span>DU/DL</span><span><span class="swatch other"></span>Other</span><span class="meta">click a bar to filter</span></span></div>
+      <div id="r-time" class="days"></div>
+    </section>
+
+    <section class="two-col">
+      <article class="card"><h2>Top accounts</h2><div id="r-account" class="hbars"></div></article>
+      <article class="card"><h2>Component</h2><div id="r-component" class="hbars"></div></article>
+    </section>
+    <section class="two-col">
+      <article class="card"><h2>STL owning the request</h2><div id="r-owner" class="hbars"></div></article>
+      <article class="card"><h2>Reporter region</h2><div id="r-region" class="hbars"></div></article>
+    </section>
+
+    <section class="card wide">
+      <div class="row">
+        <h2>Requests <span id="r-count" class="count"></span></h2>
+        <div class="actions">
+          <span id="r-chip" class="chip" hidden></span>
+          <input id="r-filter" type="search" placeholder="Search…" aria-label="Search requests">
+        </div>
+      </div>
+      <p class="meta">Click a request to see the environment, troubleshooting and expectation. Click a column header to sort.</p>
+      <div class="table-wrap">
+        <table class="sre-table">
+          <thead><tr id="r-thead"></tr></thead>
+          <tbody id="r-table"></tbody>
+        </table>
+      </div>
+      <p class="meta" id="r-more"></p>
+    </section>
+  </div>
+</div>
+
 <div class="tab-panel" data-panel="server">
   <!-- ===== VM ===== -->
   <section class="grid">
@@ -208,6 +274,7 @@
 <script src="/static/app.js"></script>
 <script src="/static/jira.js"></script>
 <script src="/static/sheet.js"></script>
+<script src="/static/sre.js"></script>
 <script src="/static/tabs.js"></script>
 </body>
 </html>

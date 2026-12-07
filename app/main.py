@@ -161,4 +161,6 @@ def config():
         "gsheet_link": os.getenv("GSHEET_LINK", ""),  # link to open the sheet itself
         "heat_gsheet_url": os.getenv("HEAT_GSHEET_URL", ""),    # Customer Heat data sheet
         "heat_gsheet_link": os.getenv("HEAT_GSHEET_LINK", ""),
+        "sre_gsheet_url": os.getenv("SRE_GSHEET_URL", ""),      # SRE priority request sheet
+        "sre_gsheet_link": os.getenv("SRE_GSHEET_LINK", ""),
     }
