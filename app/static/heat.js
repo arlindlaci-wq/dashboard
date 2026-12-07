@@ -189,6 +189,7 @@
     const ci = {
       acct: col(ch, /account name/i), opened: col(ch, /opened|created/i), age: col(ch, /^age/i),
       prio: col(ch, /priority/i), sub: col(ch, /subregion/i), case: col(ch, /case number/i),
+      region: col(ch, /^(account )?region$/i),
     };
     if (ci.acct < 0) throw new Error("Initial Priority tab: no “Account Name” column");
     if (ci.age < 0) warnings.push("Initial Priority tab: no “Age” column, so aged cases can't be counted.");
@@ -198,8 +199,9 @@
       const acct = nameOf(r[ci.acct]); const t = cp(r[ci.opened]);
       if (!acct || t == null) { skipped.cases++; continue; }
       const pm = /P\s*([1-4])/i.exec(r[ci.prio] || "");
-      const sub = clean(r[ci.sub]);
+      const sub = clean(r[ci.sub]), region = ci.region >= 0 ? clean(r[ci.region]) : "";
       if (sub && !acctSub.has(acct)) acctSub.set(acct, sub);
+      if (region && !acctRegion.has(acct)) acctRegion.set(acct, region);
       cases.push({ acct, t, case: String(r[ci.case] || ""), prio: pm ? +pm[1] : 0,
         priority: pm ? `P${pm[1]}` : (clean(r[ci.prio]) || "Not set"), prioText: r[ci.prio] || "",
         ageH: ci.age >= 0 ? num(r[ci.age]) : null, sub });
@@ -227,12 +229,39 @@
         csat: si.csat >= 0 ? num(r[si.csat]) : null, comment: si.comment >= 0 ? r[si.comment] : "" });
     }
 
+    // Subregion -> region fallback for accounts that never show up with a region of their own.
+    // Vote over every record whose account region is known; else guess from the subregion's name.
+    const votes = new Map();
+    for (const list of [esc, cases, surveys]) for (const x of list) {
+      const sub = x.sub || acctSub.get(x.acct), region = acctRegion.get(x.acct);
+      if (!sub || !region) continue;
+      if (!votes.has(sub)) votes.set(sub, new Map());
+      const v = votes.get(sub); v.set(region, (v.get(region) || 0) + 1);
+    }
+    for (const [sub, v] of votes) if (!subRegion.has(sub)) subRegion.set(sub, [...v].sort((a, b) => b[1] - a[1])[0][0]);
+    const knownRegions = [...new Set(acctRegion.values())];
+    const guessRegion = (sub) => {
+      if (!sub || sub === "Unknown") return "";
+      if (!subRegion.has(sub)) {
+        const s = sub.toLowerCase();
+        let hit = knownRegions.find((r) => s.includes(r.toLowerCase())) || "";
+        if (!hit) {
+          const alias = /emea|europe|middle east|africa|\buk\b|dach|nordic|benelux|france|\bital|iberia/.test(s) ? "EMEA"
+            : /apac|asia|pacific|anz|india|japan|china|korea|asean|sea\b/.test(s) ? "APAC"
+            : /amer|americas|latam|north america|\bna\b|canada|\bus\b|federal/.test(s) ? "Americas" : "";
+          hit = alias && (knownRegions.find((r) => r.toLowerCase().startsWith(alias.toLowerCase().slice(0, 4))) || alias);
+        }
+        subRegion.set(sub, hit);
+      }
+      return subRegion.get(sub);
+    };
+
     // Derive region/subregion/month once per record
     const all = [esc, cases, surveys];
     let minT = Infinity, maxT = -Infinity;
     for (const list of all) for (const x of list) {
       x.subregion = x.sub || acctSub.get(x.acct) || "Unknown";
-      x.region = acctRegion.get(x.acct) || subRegion.get(x.subregion) || "Unknown";
+      x.region = acctRegion.get(x.acct) || guessRegion(x.subregion) || "Unknown";
       x.account = names.get(x.acct);
       x.month = monthKey(x.t);
       if (x.t < minT) minT = x.t;
@@ -247,7 +276,7 @@
     const caseAcct = new Map();
     for (const list of [cases, esc, surveys]) for (const x of list) { const c = x.case.replace(/^0+/, ""); if (c && !caseAcct.has(c)) caseAcct.set(c, x.acct); }
     return { esc, cases, surveys, jira: [], names, months, maxT, escalatedCases: new Set(esc.map((e) => e.case)), warnings,
-      acctRegion, acctSub, subRegion, caseAcct };
+      acctRegion, acctSub, subRegion, guessRegion, caseAcct };
   }
 
   // Jira tickets come from the server. Match each to an account by its account/company field,
@@ -267,7 +296,7 @@
         type: r[c.type], status: r[c.status] || "Unknown", priority: r[c.priority] || "None", case: r[c.case] || "",
         resolved: r[c.resolved], summary: r[c.summary], engagement: r[c.engagement] };
       x.subregion = DB.acctSub.get(acct) || "Unknown";
-      x.region = DB.acctRegion.get(acct) || DB.subRegion.get(x.subregion) || "Unknown";
+      x.region = DB.acctRegion.get(acct) || DB.guessRegion(x.subregion) || "Unknown";
       x.account = DB.names.get(acct);
       x.month = monthKey(t);
       DB.jira.push(x);

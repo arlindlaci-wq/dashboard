@@ -20,7 +20,7 @@ const TABS = {
 // Columns the dashboard reads, matched on the header text. Other columns are not sent.
 const KEEP = {
   escalations: /case number|event ?time|created date|account name|region|case owner/i,
-  cases: /account name|opened|created|^age|priority|subregion|case number/i,
+  cases: /account name|opened|created|^age|priority|region|case number/i,
   surveys: /case number|survey number|account name|region|comment|opened|date|likelihood|nps|overall|satisf|score/i,
 };
 
