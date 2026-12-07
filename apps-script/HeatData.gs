@@ -41,8 +41,13 @@ function columns_(sheet, key) {
 }
 
 // Raw values are much faster to read than display values; dates are sent as "yyyy-MM-dd HH:mm".
-function cell_(v, tz) {
-  if (v instanceof Date) return Utilities.formatDate(v, tz, 'yyyy-MM-dd HH:mm');
+// (Plain JavaScript formatting: Utilities.formatDate is far too slow for 100k cells.
+//  The time zone is the script's: Project Settings -> Time zone; keep it the same as the sheet's.)
+const pad_ = (n) => (n < 10 ? '0' : '') + n;
+function cell_(v) {
+  if (v instanceof Date) {
+    return v.getFullYear() + '-' + pad_(v.getMonth() + 1) + '-' + pad_(v.getDate()) + ' ' + pad_(v.getHours()) + ':' + pad_(v.getMinutes());
+  }
   return v === null || v === undefined ? '' : String(v);
 }
 
@@ -60,21 +65,26 @@ function meta_() {
   return out;
 }
 
-function page_(key, page) {
+function page_(key, page, timing) {
   const sheet = sheetOf_(key);
-  const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
   const c = columns_(sheet, key);
   const total = Math.max(0, sheet.getLastRow() - 1);
   const start = page * PAGE_SIZE;
   const n = Math.min(PAGE_SIZE, total - start);
   if (n <= 0) return { tab: key, page: page, rows: [] };
   // read each kept column on its own (a few narrow reads beat one very wide one)
+  const t0 = Date.now();
   const colsData = c.keep.map(i => sheet.getRange(2 + start, i + 1, n, 1).getValues());
+  const t1 = Date.now();
   const rows = [];
+  const w = colsData.length;
   for (let r = 0; r < n; r++) {
-    const row = colsData.map(col => cell_(col[r][0], tz));
-    if (row.some(v => v !== '')) rows.push(row);
+    const row = new Array(w);
+    let any = false;
+    for (let k = 0; k < w; k++) { const v = cell_(colsData[k][r][0]); row[k] = v; if (v !== '') any = true; }
+    if (any) rows.push(row);
   }
+  if (timing) timing.read = t1 - t0, timing.convert = Date.now() - t1;
   return { tab: key, page: page, rows: rows };
 }
 
@@ -118,7 +128,9 @@ function test() {
   for (const [k, t] of Object.entries(m.tabs)) {
     Logger.log(k + ': ' + (t.error || (t.rows + ' rows; kept columns: ' + t.headers.join(' | '))));
   }
-  const t0 = Date.now();
-  const p = page_('cases', 0);
-  Logger.log('cases page 0: ' + p.rows.length + ' rows in ' + (Date.now() - t0) + ' ms; first row: ' + JSON.stringify(p.rows[0]));
+  const t0 = Date.now(), timing = {};
+  const p = page_('cases', 0, timing);
+  Logger.log('cases page 0: ' + p.rows.length + ' rows in ' + (Date.now() - t0) + ' ms (reading ' + timing.read +
+    ' ms, converting ' + timing.convert + ' ms); first row: ' + JSON.stringify(p.rows[0]));
+  Logger.log('time zones: script ' + Session.getScriptTimeZone() + ', sheet ' + SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone());
 }
