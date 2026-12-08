@@ -45,7 +45,8 @@
     for (const [key, t] of Object.entries(meta.tabs)) {
       if (t.error) { out.tabs[key] = t; continue; }
       out.tabs[key] = { name: t.name, headers: t.headers, rows: [], parts: [] };
-      for (let p = 0; p * meta.pageSize < t.rows; p++) jobs.push({ key, p });
+      const pages = t.pages ?? Math.ceil(t.rows / meta.pageSize);
+      for (let p = 0; p < pages; p++) jobs.push({ key, p });
     }
     let done = 0;
     const progress = () => { $("h-meta").textContent = `Loading data from Google Sheets… ${done} of ${jobs.length} parts`; };

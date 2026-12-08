@@ -11,6 +11,9 @@
 //   (no parameters)         -> everything at once (old behaviour; slow for big sheets)
 
 // Tab names in the sheet. Change here if you rename a tab.
+// A tab may be split over several sheets whose names start with this name, e.g.
+// "Initial Priority", "Initial Priority 2", "Initial Priority 3" (one Salesforce import
+// each, since one import stops at 100,000 rows). They are read as one tab.
 const TABS = {
   escalations: 'Escalations Events',
   cases: 'Initial Priority',
@@ -26,10 +29,26 @@ const KEEP = {
 
 const PAGE_SIZE = 25000;
 
-function sheetOf_(key) {
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TABS[key]);
-  if (!sheet) throw new Error('tab not found: ' + TABS[key]);
-  return sheet;
+function sheetsOf_(key) {
+  const base = TABS[key].toLowerCase();
+  const sheets = SpreadsheetApp.getActiveSpreadsheet().getSheets()
+    .filter(s => s.getName().trim().toLowerCase().startsWith(base))
+    .sort((a, b) => a.getName().localeCompare(b.getName(), undefined, { numeric: true }));
+  if (!sheets.length) throw new Error('tab not found: ' + TABS[key]);
+  return sheets;
+}
+
+// Salesforce report footer lines ("Total", "You've reached the limit…", "Confidential…", "Copyright…")
+const FOOTER_ = /^(total|grand total|you've reached the limit|you’ve reached the limit|confidential information|copyright ©?)/i;
+
+// Every page of every sheet of a tab: [{sheet, start, n}] in order.
+function pages_(key) {
+  const out = [];
+  for (const sheet of sheetsOf_(key)) {
+    const total = Math.max(0, sheet.getLastRow() - 1);
+    for (let start = 0; start < total; start += PAGE_SIZE) out.push({ sheet: sheet, start: start, n: Math.min(PAGE_SIZE, total - start) });
+  }
+  return out;
 }
 
 // Header row + the indexes (0-based) of the columns we keep.
@@ -55,9 +74,11 @@ function meta_() {
   const out = { meta: true, pageSize: PAGE_SIZE, updated: new Date().toISOString(), tabs: {} };
   for (const key of Object.keys(TABS)) {
     try {
-      const sheet = sheetOf_(key);
-      const c = columns_(sheet, key);
-      out.tabs[key] = { name: TABS[key], headers: c.keep.map(i => c.headers[i]), rows: Math.max(0, sheet.getLastRow() - 1) };
+      const sheets = sheetsOf_(key);
+      const c = columns_(sheets[0], key);
+      const rows = sheets.reduce((n, s) => n + Math.max(0, s.getLastRow() - 1), 0);
+      out.tabs[key] = { name: TABS[key], sheets: sheets.map(s => s.getName()), headers: c.keep.map(i => c.headers[i]),
+        rows: rows, pages: pages_(key).length };
     } catch (e) {
       out.tabs[key] = { error: e.message };
     }
@@ -66,15 +87,16 @@ function meta_() {
 }
 
 function page_(key, page, timing) {
-  const sheet = sheetOf_(key);
-  const c = columns_(sheet, key);
-  const total = Math.max(0, sheet.getLastRow() - 1);
-  const start = page * PAGE_SIZE;
-  const n = Math.min(PAGE_SIZE, total - start);
-  if (n <= 0) return { tab: key, page: page, rows: [] };
+  const pg = pages_(key)[page];
+  if (!pg) return { tab: key, page: page, rows: [] };
+  const sheet = pg.sheet, start = pg.start, n = pg.n;
+  // columns in the order of the first sheet's headers, so all sheets line up
+  const first = columns_(sheetsOf_(key)[0], key), c = columns_(sheet, key);
+  const keep = first.keep.map(i => c.headers.indexOf(first.headers[i]));
+  if (keep.some(i => i < 0)) throw new Error('sheet "' + sheet.getName() + '" is missing a column of "' + TABS[key] + '"');
   // read each kept column on its own (a few narrow reads beat one very wide one)
   const t0 = Date.now();
-  const colsData = c.keep.map(i => sheet.getRange(2 + start, i + 1, n, 1).getValues());
+  const colsData = keep.map(i => sheet.getRange(2 + start, i + 1, n, 1).getValues());
   const t1 = Date.now();
   const rows = [];
   const w = colsData.length;
@@ -82,7 +104,7 @@ function page_(key, page, timing) {
     const row = new Array(w);
     let any = false;
     for (let k = 0; k < w; k++) { const v = cell_(colsData[k][r][0]); row[k] = v; if (v !== '') any = true; }
-    if (any) rows.push(row);
+    if (any && !FOOTER_.test(row[0])) rows.push(row);
   }
   if (timing) timing.read = t1 - t0, timing.convert = Date.now() - t1;
   return { tab: key, page: page, rows: rows };
@@ -94,7 +116,7 @@ function all_() {
   for (const key of Object.keys(TABS)) {
     if (m.tabs[key].error) { out.tabs[key] = m.tabs[key]; continue; }
     let rows = [];
-    for (let p = 0; p * PAGE_SIZE < m.tabs[key].rows; p++) rows = rows.concat(page_(key, p).rows);
+    for (let p = 0; p < m.tabs[key].pages; p++) rows = rows.concat(page_(key, p).rows);
     out.tabs[key] = { name: TABS[key], headers: m.tabs[key].headers, rows: rows };
   }
   return out;
@@ -126,7 +148,7 @@ function doGet(e) {
 function test() {
   const m = meta_();
   for (const [k, t] of Object.entries(m.tabs)) {
-    Logger.log(k + ': ' + (t.error || (t.rows + ' rows; kept columns: ' + t.headers.join(' | '))));
+    Logger.log(k + ': ' + (t.error || (t.rows + ' rows in ' + t.sheets.join(', ') + '; kept columns: ' + t.headers.join(' | '))));
   }
   const t0 = Date.now(), timing = {};
   const p = page_('cases', 0, timing);
