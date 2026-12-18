@@ -744,9 +744,10 @@
     return tmp.innerHTML;
   }
 
-  // One monthly stacked-bar trend chart (same visual language as the
-  // Cases/Surveys/Jira explorer tabs, scoped to a single account).
-  function trendChart(title, rows, months, stacks, keyFn, colorOf) {
+  // One monthly line-chart trend (same signals as the Cases/Surveys/Jira
+  // explorer tabs, scoped to a single account), drawn as inline SVG — no
+  // charting library, consistent with the rest of this no-build-step app.
+  function trendChart(title, rows, months, stacks, keyFn, colorOf, showLegend = true) {
     const per = new Map(months.map((mo) => [mo, new Map(stacks.map((s) => [s, 0]))]));
     for (const x of rows) {
       const mm = per.get(x.month); if (!mm) continue;
@@ -754,33 +755,34 @@
       const key = mm.has(k) ? k : stacks[stacks.length - 1];
       mm.set(key, mm.get(key) + 1);
     }
-    const totals = months.map((mo) => stacks.reduce((t, s) => t + per.get(mo).get(s), 0));
-    const max = maxOf(totals, 1);
-    const legend = stacks.map((s, i) => `<span><span class="swatch" style="background:${colorOf(s, i)}"></span>${esc(s)}</span>`).join("");
-    const chart = months.map((mo, i) => {
-      const mm = per.get(mo);
-      return `<div class="day" title="${esc(monthLabel(mo))}: ${totals[i]}">` +
-        stacks.map((s, si) => { const v = mm.get(s); return v ? `<div class="seg" style="height:${(v / max) * 100}%;background:${colorOf(s, si)}"></div>` : ""; }).join("") +
-        `<span class="val">${totals[i] || ""}</span><span class="lbl">${monthLabel(mo)}</span></div>`;
-    }).join("");
-    return `<div class="card flat"><h2>${esc(title)}</h2><div class="days trend-chart">${chart}</div><span class="legend">${legend}</span></div>`;
-  }
+    const series = stacks.map((s) => months.map((mo) => per.get(mo).get(s)));
+    const max = maxOf(series.flat(), 1);
+    const n = months.length;
+    const W = 600, H = 150, padL = 6, padR = 6, padT = 10, padB = 20;
+    const xOf = (i) => (n > 1 ? padL + (i / (n - 1)) * (W - padL - padR) : W / 2);
+    const yOf = (v) => padT + (1 - v / max) * (H - padT - padB);
 
-  // Escalations get their own chart: a case counts once, in the month it
-  // first escalated (matching how the "Escalated" KPI elsewhere counts them).
-  function escTrendChart(escs, months) {
-    const seen = new Set(), perMonth = new Map(months.map((mo) => [mo, 0]));
-    for (const x of [...escs].sort((a, b) => a.t - b.t)) {
-      if (seen.has(x.case)) continue;
-      seen.add(x.case);
-      if (perMonth.has(x.month)) perMonth.set(x.month, perMonth.get(x.month) + 1);
-    }
-    const totals = months.map((mo) => perMonth.get(mo));
-    const max = maxOf(totals, 1);
-    const chart = months.map((mo, i) => `<div class="day" title="${esc(monthLabel(mo))}: ${totals[i]}">` +
-      (totals[i] ? `<div class="seg" style="height:${(totals[i] / max) * 100}%;background:var(--sig-esc)"></div>` : "") +
-      `<span class="val">${totals[i] || ""}</span><span class="lbl">${monthLabel(mo)}</span></div>`).join("");
-    return `<div class="card flat"><h2>Escalated cases</h2><div class="days trend-chart">${chart}</div></div>`;
+    const grid = [0, 0.5, 1]
+      .map((f) => `<line x1="${padL}" x2="${W - padR}" y1="${(padT + f * (H - padT - padB)).toFixed(1)}" y2="${(padT + f * (H - padT - padB)).toFixed(1)}" class="trend-grid-line" />`)
+      .join("");
+    const labelStep = Math.max(1, Math.ceil(n / 8));
+    const xLabels = months
+      .map((mo, i) => (i % labelStep === 0 || i === n - 1)
+        ? `<text x="${xOf(i).toFixed(1)}" y="${H - 5}" class="trend-axis-label" text-anchor="middle">${esc(monthLabel(mo))}</text>` : "")
+      .join("");
+
+    const lines = stacks.map((s, si) => {
+      const vals = series[si];
+      const pts = vals.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ");
+      const dots = vals.map((v, i) => `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(v).toFixed(1)}" r="2.6" style="fill:${colorOf(s, si)}"><title>${esc(monthLabel(months[i]))} · ${esc(s)}: ${v}</title></circle>`).join("");
+      return `<polyline points="${pts}" style="stroke:${colorOf(s, si)}" fill="none" stroke-width="2" stroke-linejoin="round" />${dots}`;
+    }).join("");
+
+    const legend = showLegend
+      ? `<span class="legend">${stacks.map((s, i) => `<span><span class="swatch" style="background:${colorOf(s, i)}"></span>${esc(s)}</span>`).join("")}</span>`
+      : "";
+    const svg = `<svg viewBox="0 0 ${W} ${H}" class="trend-svg" preserveAspectRatio="none" role="img" aria-label="${esc(title)} trend">${grid}${lines}${xLabels}</svg>`;
+    return `<div class="card flat"><h2>${esc(title)}</h2>${svg}${legend}</div>`;
   }
 
   function buildTrends(acct, f) {
@@ -803,7 +805,18 @@
       ? trendChart("Engineering (Jira) tickets", jiras, months, kindStacks, (x) => x.kind, (s, i) => KIND_COLORS[s] || PALETTE[i % PALETTE.length])
       : `<div class="card flat"><h2>Engineering (Jira) tickets</h2><p class="meta">No Jira tickets in this period.</p></div>`;
 
-    const escChart = escTrendChart(escs, months);
+    // Escalations: a case counts once, in the month it first escalated
+    // (matching how the "Escalated" KPI elsewhere counts them) — feed that
+    // as synthetic single-stack rows through the same chart renderer.
+    const seen = new Set();
+    const escMonths = [];
+    for (const x of [...escs].sort((a, b) => a.t - b.t)) {
+      if (seen.has(x.case)) continue;
+      seen.add(x.case);
+      escMonths.push({ month: x.month });
+    }
+    const escChart = trendChart("Escalated cases", escMonths, months, ["Escalated cases"],
+      () => "Escalated cases", () => "var(--sig-esc)", false);
 
     return [casesChart, surveysChart, jiraChart, escChart].join("");
   }
