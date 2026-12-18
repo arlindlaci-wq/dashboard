@@ -94,7 +94,10 @@
 <aside class="drawer" id="drawer" hidden aria-modal="true" role="dialog">
   <div class="drawer-head">
     <div><h3 id="d-name"></h3><p class="meta" id="d-sub"></p></div>
-    <button class="btn" id="d-close" aria-label="Close">×</button>
+    <div class="row">
+      <button class="btn" id="d-report">Generate report</button>
+      <button class="btn" id="d-close" aria-label="Close">×</button>
+    </div>
   </div>
   <div class="grid mini" id="d-kpis"></div>
   <div class="card flat"><h2>Points per month</h2><div id="d-months" class="days"></div>
@@ -108,6 +111,23 @@
     </select>
   </div>
   <ol class="timeline" id="d-timeline"></ol>
+</aside>
+
+<aside class="drawer report" id="report" hidden aria-modal="true" role="dialog">
+  <div class="report-toolbar no-print">
+    <button class="btn" id="r-back">← Back</button>
+    <button class="btn primary" id="r-pdf">Export as PDF</button>
+  </div>
+  <div class="report-doc">
+    <header class="r-head">
+      <h1 id="r-title"></h1>
+      <p class="meta" id="r-sub"></p>
+    </header>
+    <div class="grid mini" id="r-kpis"></div>
+    <h2>Timeline</h2>
+    <ol class="timeline" id="r-timeline"></ol>
+    <p class="meta" id="r-foot"></p>
+  </div>
 </aside>
 
 <template id="explorer">

@@ -155,3 +155,31 @@ th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 th.sortable:hover { color: var(--text); }
 th.sortable.sorted { color: var(--accent); }
 th.sortable .arrow { display: inline-block; width: 1em; font-size: .7em; margin-left: 2px; }
+
+/* ---- per-customer PDF report ---- */
+/* Always light, regardless of the viewer's theme: this is meant to be
+   printed/shared externally, not read on the dashboard. Re-declaring the
+   theme tokens here is enough to re-color every existing rule (.card,
+   .timeline li.esc/.jira/.low, .grid.mini, etc.) that already reads them. */
+.report {
+  --bg: #ffffff; --card: #f5f6f8; --text: #1b1f24; --muted: #5f6b7a; --border: #e3e6ea; --track: #eceff3;
+  --accent: #2f6fde; --accent-soft: rgba(47, 111, 222, .14); --ok: #1f9d55; --bad: #d64545;
+  --sig-esc: #d64545; --sig-p1: #c2410c; --sig-aged: #7c5cd6; --sig-low: #b7791f; --sig-jira: #0e8a96;
+  background: var(--bg); color: var(--text);
+}
+.report-toolbar { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
+.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.primary:hover { opacity: .9; }
+.r-head { margin-bottom: 4px; }
+.r-head h1 { font-size: 1.3rem; }
+
+@media print {
+  body > :not(#report) { display: none !important; }
+  #report {
+    position: static !important; width: auto !important; height: auto !important;
+    box-shadow: none !important; border: 0 !important; padding: 0 !important; overflow: visible !important;
+  }
+  .no-print { display: none !important; }
+  .timeline li, .grid.mini .card { break-inside: avoid; }
+  .report, .report * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

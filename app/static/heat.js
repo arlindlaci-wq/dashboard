@@ -726,7 +726,45 @@
     if (list.length > 200) $("d-timeline").insertAdjacentHTML("beforeend", `<li class="meta">Showing the 200 most recent of ${list.length}.</li>`);
   }
 
-  const closeDrawer = () => { $("drawer").hidden = true; $("d-bg").hidden = true; };
+  const closeDrawer = () => { $("drawer").hidden = true; $("report").hidden = true; $("d-bg").hidden = true; };
+
+  // ---------------- per-customer report (chronological story + PDF export) ----------------
+  function openReport(acct) {
+    const f = filters();
+    const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
+    const cases = mine(DB.cases), escs = mine(DB.esc), jiras = mine(DB.jira);
+    const lows = mine(DB.surveys).filter((x) => x.min <= f.low);
+    const any = cases[0] || escs[0] || jiras[0] || lows[0];
+    if (!any) return;
+
+    const events = [
+      ...cases.map((x) => ({ t: x.t, kind: "open",
+        html: `Case ${esc(x.case)} opened · ${esc(x.prioText || x.priority)}` })),
+      ...escs.map((x) => ({ t: x.t, kind: "esc",
+        html: `Case ${esc(x.case)} escalated · owner ${esc(x.owner)}` })),
+      ...jiras.map((x) => ({ t: x.t, kind: "jira",
+        html: `${jiraLink(x)} opened · ${esc(x.kind)}${x.priority && x.priority !== "None" ? ` · ${esc(x.priority)}` : ""}` +
+          (x.summary ? `<div class="meta">${esc(x.summary)}</div>` : "") })),
+      ...lows.map((x) => ({ t: x.t, kind: "low",
+        html: `Low survey ${esc(x.survey)} · lowest score <b>${x.min}/10</b>` +
+          (x.comment ? `<div class="comment">“${esc(x.comment)}”</div>` : "") })),
+    ].sort((a, b) => a.t - b.t);
+
+    const escCases = new Set(escs.map((x) => x.case)).size;
+    $("r-title").textContent = `${any.account} — Customer Report`;
+    $("r-sub").textContent = `${any.region} · ${any.subregion} · ${monthLabel(f.from)} – ${monthLabel(f.to)} · generated ${new Date().toLocaleString()}`;
+    const k = (label, v) => `<div class="card"><h2>${esc(label)}</h2><div class="value">${v}</div></div>`;
+    $("r-kpis").innerHTML = k("Cases opened", cases.length) + k("Escalated cases", escCases) +
+      k("Jira tickets opened", jiras.length) + k("Low surveys", lows.length);
+    $("r-timeline").innerHTML = events.length
+      ? events.map((e) => `<li class="${e.kind}"><span class="when">${fmtWhen(e.t)}</span><div class="what">${e.html}</div></li>`).join("")
+      : `<li class="empty">No escalations, Jira tickets, or low surveys for this customer in this period.</li>`;
+    $("r-foot").textContent = `${events.length.toLocaleString()} event${events.length === 1 ? "" : "s"} shown, oldest first · ${monthLabel(f.from)} – ${monthLabel(f.to)}.`;
+
+    $("drawer").hidden = true;
+    $("report").hidden = false;
+    $("report").scrollTop = 0;
+  }
 
   // ---------------- tabs & wiring ----------------
   let currentTab = null;
@@ -773,11 +811,14 @@
     ["f-from", "f-to", "f-region", "f-aged", "f-low"].forEach((id) => $(id).addEventListener("change", renderAll));
     document.querySelectorAll(".tabs button").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
     document.addEventListener("click", (e) => {
-      if ($("drawer").contains(e.target) || e.target.closest(".chip")) return;
+      if ($("drawer").contains(e.target) || $("report").contains(e.target) || e.target.closest(".chip")) return;
       const a = e.target.closest("[data-acct]"); if (a) return openAccount(a.dataset.acct);
       const h = e.target.closest("[data-heat]"); if (h) return heatRowClick(h.dataset.heat);
     });
     $("d-close").addEventListener("click", closeDrawer);
+    $("d-report").addEventListener("click", () => openReport(drawerAcct));
+    $("r-back").addEventListener("click", () => { $("report").hidden = true; $("drawer").hidden = false; });
+    $("r-pdf").addEventListener("click", () => window.print());
     $("d-mode").addEventListener("change", () => { if (drawerAcct) renderThreads(drawerAcct, filters()); });
     $("d-bg").addEventListener("click", closeDrawer);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
