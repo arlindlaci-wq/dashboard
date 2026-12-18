@@ -744,10 +744,76 @@
     return tmp.innerHTML;
   }
 
+  // One monthly stacked-bar trend chart (same visual language as the
+  // Cases/Surveys/Jira explorer tabs, scoped to a single account).
+  function trendChart(title, rows, months, stacks, keyFn, colorOf) {
+    const per = new Map(months.map((mo) => [mo, new Map(stacks.map((s) => [s, 0]))]));
+    for (const x of rows) {
+      const mm = per.get(x.month); if (!mm) continue;
+      const k = keyFn(x);
+      const key = mm.has(k) ? k : stacks[stacks.length - 1];
+      mm.set(key, mm.get(key) + 1);
+    }
+    const totals = months.map((mo) => stacks.reduce((t, s) => t + per.get(mo).get(s), 0));
+    const max = maxOf(totals, 1);
+    const legend = stacks.map((s, i) => `<span><span class="swatch" style="background:${colorOf(s, i)}"></span>${esc(s)}</span>`).join("");
+    const chart = months.map((mo, i) => {
+      const mm = per.get(mo);
+      return `<div class="day" title="${esc(monthLabel(mo))}: ${totals[i]}">` +
+        stacks.map((s, si) => { const v = mm.get(s); return v ? `<div class="seg" style="height:${(v / max) * 100}%;background:${colorOf(s, si)}"></div>` : ""; }).join("") +
+        `<span class="val">${totals[i] || ""}</span><span class="lbl">${monthLabel(mo)}</span></div>`;
+    }).join("");
+    return `<div class="card flat"><h2>${esc(title)}</h2><div class="days trend-chart">${chart}</div><span class="legend">${legend}</span></div>`;
+  }
+
+  // Escalations get their own chart: a case counts once, in the month it
+  // first escalated (matching how the "Escalated" KPI elsewhere counts them).
+  function escTrendChart(escs, months) {
+    const seen = new Set(), perMonth = new Map(months.map((mo) => [mo, 0]));
+    for (const x of [...escs].sort((a, b) => a.t - b.t)) {
+      if (seen.has(x.case)) continue;
+      seen.add(x.case);
+      if (perMonth.has(x.month)) perMonth.set(x.month, perMonth.get(x.month) + 1);
+    }
+    const totals = months.map((mo) => perMonth.get(mo));
+    const max = maxOf(totals, 1);
+    const chart = months.map((mo, i) => `<div class="day" title="${esc(monthLabel(mo))}: ${totals[i]}">` +
+      (totals[i] ? `<div class="seg" style="height:${(totals[i] / max) * 100}%;background:var(--sig-esc)"></div>` : "") +
+      `<span class="val">${totals[i] || ""}</span><span class="lbl">${monthLabel(mo)}</span></div>`).join("");
+    return `<div class="card flat"><h2>Escalated cases</h2><div class="days trend-chart">${chart}</div></div>`;
+  }
+
+  function buildTrends(acct, f) {
+    const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
+    const months = DB.months.filter((mo) => mo >= f.from && mo <= f.to);
+    const cases = mine(DB.cases), escs = mine(DB.esc), jiras = mine(DB.jira), surveys = mine(DB.surveys);
+
+    const prioStacks = ["P1", "P2", "P3", "P4", "Not set"];
+    const casesChart = trendChart("New cases by priority", cases, months, prioStacks,
+      (x) => (prioStacks.includes(x.priority) ? x.priority : "Not set"),
+      (s) => PRIO_COLORS[s] || "var(--muted)");
+
+    const bandStacks = ["Low (≤ threshold)", "Passive", "Promoter"];
+    const surveysChart = trendChart("Surveys by score", surveys, months, bandStacks,
+      (x) => band(x, f), (s) => BAND_COLORS[s]);
+
+    const kindsPresent = new Set(jiras.map((x) => x.kind));
+    const kindStacks = ["TH", "ONCALL", "RME (SM)", "RME (RM)", "RME"].filter((k) => kindsPresent.has(k));
+    const jiraChart = kindStacks.length
+      ? trendChart("Engineering (Jira) tickets", jiras, months, kindStacks, (x) => x.kind, (s, i) => KIND_COLORS[s] || PALETTE[i % PALETTE.length])
+      : `<div class="card flat"><h2>Engineering (Jira) tickets</h2><p class="meta">No Jira tickets in this period.</p></div>`;
+
+    const escChart = escTrendChart(escs, months);
+
+    return [casesChart, surveysChart, jiraChart, escChart].join("");
+  }
+
   function openReport() {
+    const f = filters();
     $("r-title").textContent = `${$("d-name").textContent} — Customer Report`;
     $("r-sub").textContent = `${$("d-sub").textContent} · generated ${new Date().toLocaleString()}`;
     $("r-kpis").innerHTML = stripPoints($("d-kpis").innerHTML);
+    $("r-trends").innerHTML = buildTrends(drawerAcct, f);
     $("r-timeline").innerHTML = stripPoints($("d-timeline").innerHTML);
 
     $("drawer").hidden = true;
