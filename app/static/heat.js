@@ -821,6 +821,44 @@
     return [casesChart, surveysChart, jiraChart, escChart].join("");
   }
 
+  // ---------------- Excel export (full detail, one sheet per signal) ----------------
+  function exportExcel() {
+    if (typeof XLSX === "undefined") {
+      alert("Excel export isn't available right now: the xlsx library failed to load (check network/proxy access to cdn.jsdelivr.net).");
+      return;
+    }
+    const f = filters();
+    const acct = drawerAcct;
+    const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
+    const cases = mine(DB.cases), escs = mine(DB.esc), jiras = mine(DB.jira), surveys = mine(DB.surveys);
+
+    const sheet = (rows, mapper) => XLSX.utils.json_to_sheet(
+      rows.length ? rows.map(mapper) : [{ Note: "No rows in this period" }]
+    );
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet(cases, (x) => ({
+      "Case Number": x.case, Opened: fmtWhen(x.t), Priority: x.prioText || x.priority,
+      "Age (hours)": x.ageH, Subregion: x.subregion,
+    })), "New cases");
+    XLSX.utils.book_append_sheet(wb, sheet(jiras, (x) => ({
+      Key: x.key, Kind: x.kind, Type: x.type, Priority: x.priority, Status: x.status,
+      "Case Number": x.case, Opened: fmtWhen(x.t), Closed: x.resolved ? fmtWhen(x.resolved) : "",
+      Summary: x.summary, URL: x.url,
+    })), "Engineering");
+    XLSX.utils.book_append_sheet(wb, sheet(surveys, (x) => ({
+      "Survey Number": x.survey, "Case Number": x.case, Opened: fmtWhen(x.t),
+      "Lowest score": x.min, Band: band(x, f), CSAT: x.csat,
+      Scores: x.scores.map(([h, v]) => `${h}: ${v}`).join(" · "), Comment: x.comment,
+    })), "Surveys");
+    XLSX.utils.book_append_sheet(wb, sheet(escs, (x) => ({
+      "Case Number": x.case, "Event time": fmtWhen(x.t), "Case owner": x.owner, "Owner region": x.ownerRegion,
+    })), "Escalations");
+
+    const name = ($("d-name").textContent || "customer").replace(/[^\w.-]+/g, "_");
+    XLSX.writeFile(wb, `${name}_${f.from}_to_${f.to}.xlsx`);
+  }
+
   function openReport() {
     const f = filters();
     $("r-title").textContent = `${$("d-name").textContent} — Customer Report`;
@@ -885,6 +923,7 @@
     });
     $("d-close").addEventListener("click", closeDrawer);
     $("d-report").addEventListener("click", openReport);
+    $("d-excel").addEventListener("click", exportExcel);
     $("r-back").addEventListener("click", () => { $("report").hidden = true; $("drawer").hidden = false; });
     $("r-pdf").addEventListener("click", () => window.print());
     $("d-mode").addEventListener("change", () => { if (drawerAcct) renderThreads(drawerAcct, filters()); });
