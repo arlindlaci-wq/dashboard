@@ -729,15 +729,26 @@
   const closeDrawer = () => { $("drawer").hidden = true; $("report").hidden = true; $("d-bg").hidden = true; };
 
   // ---------------- per-customer report (PDF export) ----------------
-  // Mirrors the drawer exactly (KPIs, points-per-month chart, case timeline
-  // as currently filtered/sorted there) rather than recomputing anything,
-  // so the export is guaranteed to match what's on screen.
+  // Mirrors the drawer (KPIs, case timeline, as currently filtered/sorted
+  // there) rather than recomputing anything, so the export is guaranteed
+  // to match what's on screen — minus the internal heat-points scoring,
+  // which isn't meant for an external, account-team-facing document.
+  function stripPoints(html) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    tmp.querySelectorAll(".card").forEach((card) => {
+      const h2 = card.querySelector("h2");
+      if (h2 && h2.textContent.trim() === "Heat points") card.remove();
+    });
+    tmp.querySelectorAll(".th-pts").forEach((el) => el.remove());
+    return tmp.innerHTML;
+  }
+
   function openReport() {
     $("r-title").textContent = `${$("d-name").textContent} — Customer Report`;
     $("r-sub").textContent = `${$("d-sub").textContent} · generated ${new Date().toLocaleString()}`;
-    $("r-kpis").innerHTML = $("d-kpis").innerHTML;
-    $("r-months").innerHTML = $("d-months").innerHTML;
-    $("r-timeline").innerHTML = $("d-timeline").innerHTML;
+    $("r-kpis").innerHTML = stripPoints($("d-kpis").innerHTML);
+    $("r-timeline").innerHTML = stripPoints($("d-timeline").innerHTML);
 
     $("drawer").hidden = true;
     $("report").hidden = false;
