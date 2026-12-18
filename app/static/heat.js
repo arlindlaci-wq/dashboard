@@ -879,41 +879,65 @@
   }
 
   // ---------------- Excel export (full detail, one sheet per signal) ----------------
-  function exportExcel() {
+  const CASE_ROW = (x) => ({
+    "Case Number": x.case, Opened: fmtWhen(x.t), Priority: x.prioText || x.priority,
+    "Age (hours)": x.ageH, Subregion: x.subregion,
+  });
+  const JIRA_ROW = (x) => ({
+    Key: x.key, Kind: x.kind, Type: x.type, Priority: x.priority, Status: x.status,
+    "Case Number": x.case, Opened: fmtWhen(x.t), Closed: x.resolved ? fmtWhen(x.resolved) : "",
+    Summary: x.summary, URL: x.url,
+  });
+  const SURVEY_ROW = (x, f) => ({
+    "Survey Number": x.survey, "Case Number": x.case, Opened: fmtWhen(x.t),
+    "Lowest score": x.min, Band: band(x, f), CSAT: x.csat,
+    Scores: x.scores.map(([h, v]) => `${h}: ${v}`).join(" · "), Comment: x.comment,
+  });
+  const ESC_ROW = (x) => ({
+    "Case Number": x.case, "Event time": fmtWhen(x.t), "Case owner": x.owner, "Owner region": x.ownerRegion,
+  });
+
+  // One workbook (4 sheets: New cases, Engineering, Surveys, Escalations)
+  // covering one or more accounts. With more than one, an "Account" column
+  // is added so rows from different customers can be told apart, sorted
+  // and filtered in Excel.
+  function buildWorkbook(accts, f) {
+    const multi = accts.length > 1;
+    const withAcct = (row, name) => (multi ? { Account: name, ...row } : row);
+    const allCases = [], allJiras = [], allSurveys = [], allEscs = [];
+    for (const acct of accts) {
+      const info = accountInfo(acct, f);
+      const name = info ? info.name : acct;
+      const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
+      mine(DB.cases).forEach((x) => allCases.push(withAcct(CASE_ROW(x), name)));
+      mine(DB.jira).forEach((x) => allJiras.push(withAcct(JIRA_ROW(x), name)));
+      mine(DB.surveys).forEach((x) => allSurveys.push(withAcct(SURVEY_ROW(x, f), name)));
+      mine(DB.esc).forEach((x) => allEscs.push(withAcct(ESC_ROW(x), name)));
+    }
+    const sheet = (rows) => XLSX.utils.json_to_sheet(rows.length ? rows : [{ Note: "No rows in this period" }]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet(allCases), "New cases");
+    XLSX.utils.book_append_sheet(wb, sheet(allJiras), "Engineering");
+    XLSX.utils.book_append_sheet(wb, sheet(allSurveys), "Surveys");
+    XLSX.utils.book_append_sheet(wb, sheet(allEscs), "Escalations");
+    return wb;
+  }
+
+  function downloadWorkbook(accts, f) {
     if (typeof XLSX === "undefined") {
       alert("Excel export isn't available right now: the xlsx library failed to load (check network/proxy access to cdn.jsdelivr.net).");
       return;
     }
-    const f = filters();
-    const acct = drawerAcct;
-    const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
-    const cases = mine(DB.cases), escs = mine(DB.esc), jiras = mine(DB.jira), surveys = mine(DB.surveys);
+    const wb = buildWorkbook(accts, f);
+    const label = accts.length === 1
+      ? ((accountInfo(accts[0], f) || {}).name || "customer").replace(/[^\w.-]+/g, "_")
+      : `${accts.length}_accounts`;
+    XLSX.writeFile(wb, `${label}_${f.from}_to_${f.to}.xlsx`);
+  }
 
-    const sheet = (rows, mapper) => XLSX.utils.json_to_sheet(
-      rows.length ? rows.map(mapper) : [{ Note: "No rows in this period" }]
-    );
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, sheet(cases, (x) => ({
-      "Case Number": x.case, Opened: fmtWhen(x.t), Priority: x.prioText || x.priority,
-      "Age (hours)": x.ageH, Subregion: x.subregion,
-    })), "New cases");
-    XLSX.utils.book_append_sheet(wb, sheet(jiras, (x) => ({
-      Key: x.key, Kind: x.kind, Type: x.type, Priority: x.priority, Status: x.status,
-      "Case Number": x.case, Opened: fmtWhen(x.t), Closed: x.resolved ? fmtWhen(x.resolved) : "",
-      Summary: x.summary, URL: x.url,
-    })), "Engineering");
-    XLSX.utils.book_append_sheet(wb, sheet(surveys, (x) => ({
-      "Survey Number": x.survey, "Case Number": x.case, Opened: fmtWhen(x.t),
-      "Lowest score": x.min, Band: band(x, f), CSAT: x.csat,
-      Scores: x.scores.map(([h, v]) => `${h}: ${v}`).join(" · "), Comment: x.comment,
-    })), "Surveys");
-    XLSX.utils.book_append_sheet(wb, sheet(escs, (x) => ({
-      "Case Number": x.case, "Event time": fmtWhen(x.t), "Case owner": x.owner, "Owner region": x.ownerRegion,
-    })), "Escalations");
-
-    const name = ($("d-name").textContent || "customer").replace(/[^\w.-]+/g, "_");
-    XLSX.writeFile(wb, `${name}_${f.from}_to_${f.to}.xlsx`);
+  // Single account, from the drawer's "Export Excel" button.
+  function exportExcel() {
+    downloadWorkbook([drawerAcct], filters());
   }
 
   // One account's full report content (no points, account-team-facing).
@@ -1061,6 +1085,10 @@
     $("rg-generate").addEventListener("click", () => {
       if (!rgSelected.size) return;
       openMultiReport([...rgSelected], $("rg-detail").value);
+    });
+    $("rg-excel").addEventListener("click", () => {
+      if (!rgSelected.size) return;
+      downloadWorkbook([...rgSelected], filters());
     });
     $("d-mode").addEventListener("change", () => { if (drawerAcct) renderThreads(drawerAcct, filters()); });
     $("d-bg").addEventListener("click", closeDrawer);
