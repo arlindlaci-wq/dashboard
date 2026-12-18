@@ -502,7 +502,7 @@
   const heatState = { drill: null, list: [], level: "account" };
   const lowPoints = (x, f) => points.low + points.lowsev * Math.max(0, f.low - x.min);
 
-  function heatCompute(f, level) {
+  function heatCompute(f, level, noDrill) {
     const E = new Map();
     const get = (x) => {
       const k = level === "account" ? x.acct : x[level] || "Unknown";
@@ -514,7 +514,7 @@
       if (!e.months.has(mo)) e.months.set(mo, { esc: 0, p1: 0, aged: 0, low: 0, jira: 0, pts: 0 });
       const b = e.months.get(mo); b[s] += pts; b.pts += pts;
     };
-    const drill = heatState.drill;
+    const drill = noDrill ? null : heatState.drill;
     const ok = (x) => inScope(x, f) && (!drill || x[drill.field] === drill.value);
     for (const x of DB.esc) if (ok(x)) {
       const e = get(x);
@@ -609,13 +609,19 @@
   }
 
   // ---------------- account drawer ----------------
-  function openAccount(acct) {
-    const f = filters();
+  // Account name/region/subregion for whatever account has any row in this
+  // period — works standalone, no drawer/DOM needed.
+  function accountInfo(acct, f) {
+    for (const list of [DB.esc, DB.cases, DB.surveys, DB.jira]) {
+      const x = list.find((r) => r.acct === acct && r.month >= f.from && r.month <= f.to);
+      if (x) return { name: x.account, region: x.region, subregion: x.subregion };
+    }
+    return null;
+  }
+
+  function accountKpisHtml(acct, f) {
     const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
     const escs = mine(DB.esc), cases = mine(DB.cases), surveys = mine(DB.surveys), jiras = mine(DB.jira);
-    const any = escs[0] || cases[0] || surveys[0] || jiras[0]; if (!any) return;
-    $("d-name").textContent = any.account;
-    $("d-sub").textContent = `${any.region} · ${any.subregion} · ${monthLabel(f.from)} – ${monthLabel(f.to)}`;
     const escCases = new Set(escs.map((x) => x.case)).size, p1 = cases.filter((x) => x.prio === 1).length, aged = cases.filter((x) => isAged(x, f)).length;
     const lows = surveys.filter((x) => x.min <= f.low);
     const lowPts = lows.reduce((t, x) => t + lowPoints(x, f), 0);
@@ -623,9 +629,20 @@
     const total = escCases * points.esc + p1 * points.p1 + aged * points.aged + lowPts + jiraPts;
     let cs = 0, cn = 0; for (const x of surveys) if (x.csat != null) { cs += x.csat; cn++; }
     const k = (label, v, s) => `<div class="card"><h2>${s ? `<span class="sig ${s}"></span>` : ""}${label}</h2><div class="value">${v}</div></div>`;
-    $("d-kpis").innerHTML = k("Heat points", Math.round(total)) + k("Escalated", escCases, "esc") + k("P1", p1, "p1") + k("Aged", aged, "aged") +
+    return k("Heat points", Math.round(total)) + k("Escalated", escCases, "esc") + k("P1", p1, "p1") + k("Aged", aged, "aged") +
       k("Low surveys", lows.length, "low") + k("Jira", jiras.length, "jira") + k("Cases", cases.length) + k("Avg CSAT", cn ? (cs / cn).toFixed(1) : "–");
+  }
 
+  function openAccount(acct) {
+    const f = filters();
+    const info = accountInfo(acct, f); if (!info) return;
+    $("d-name").textContent = info.name;
+    $("d-sub").textContent = `${info.region} · ${info.subregion} · ${monthLabel(f.from)} – ${monthLabel(f.to)}`;
+    $("d-kpis").innerHTML = accountKpisHtml(acct, f);
+
+    const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
+    const escs = mine(DB.esc), cases = mine(DB.cases), surveys = mine(DB.surveys), jiras = mine(DB.jira);
+    const lows = surveys.filter((x) => x.min <= f.low);
     const months = DB.months.filter((mo) => mo >= f.from && mo <= f.to);
     const B = new Map(months.map((mo) => [mo, { esc: 0, p1: 0, aged: 0, low: 0, jira: 0 }]));
     for (const x of jiras) B.get(x.month).jira += jiraPoints(x.kind);
@@ -706,13 +723,15 @@
     return list;
   }
 
-  function renderThreads(acct, f) {
-    const mode = $("d-mode").value;
-    const all = buildThreads(acct, f);
-    const list = mode === "all" ? all : all.filter((th) => th.flags.size);
+  // Pure: a list of threads (from buildThreads, already filtered to the
+  // desired mode) rendered as the <li> markup the drawer and the report
+  // both use for the case timeline.
+  function threadsToHtml(list, mode) {
+    if (!list.length) {
+      return `<li class="empty">${mode === "all" ? "No cases in this period." : "No cases with escalations, P1s, aged cases, low surveys or Jira tickets in this period."}</li>`;
+    }
     const TAGS = { esc: "Escalated", p1: "P1", aged: "Aged", low: "Low survey", jira: "Jira" };
-    $("d-count").textContent = `${list.length.toLocaleString()} of ${all.length.toLocaleString()} cases`;
-    $("d-timeline").innerHTML = list.slice(0, 200).map((th) => {
+    let html = list.slice(0, 200).map((th) => {
       let title;
       if (th.jiraOnly) title = `${jiraLink(th.jiraOnly)} · ${esc(th.jiraOnly.kind)} <span class="meta">· no case number</span>`;
       else if (th.c) title = `Case ${esc(th.caseNo)} · ${esc(th.c.priority)} <span class="meta">· opened ${fmtDay(th.c.t)}${th.c.ageH != null ? ` · age ${ageTxt(th.c.ageH)}` : ""}</span>`;
@@ -722,8 +741,25 @@
         <div class="th-head"><div class="th-title">${title}</div><div class="th-tags">${tags}${th.pts ? `<span class="th-pts">${Math.round(th.pts)} pts</span>` : ""}</div></div>
         <ol class="steps">${th.steps.map((st) => `<li class="step ${st.kind}"><span class="when">${fmtWhen(st.t)}</span><div class="what">${st.html}</div></li>`).join("")}</ol>
       </li>`;
-    }).join("") || `<li class="empty">${mode === "all" ? "No cases in this period." : "No cases with escalations, P1s, aged cases, low surveys or Jira tickets in this period."}</li>`;
-    if (list.length > 200) $("d-timeline").insertAdjacentHTML("beforeend", `<li class="meta">Showing the 200 most recent of ${list.length}.</li>`);
+    }).join("");
+    if (list.length > 200) html += `<li class="meta">Showing the 200 most recent of ${list.length}.</li>`;
+    return html;
+  }
+
+  function renderThreads(acct, f) {
+    const mode = $("d-mode").value;
+    const all = buildThreads(acct, f);
+    const list = mode === "all" ? all : all.filter((th) => th.flags.size);
+    $("d-count").textContent = `${list.length.toLocaleString()} of ${all.length.toLocaleString()} cases`;
+    $("d-timeline").innerHTML = threadsToHtml(list, mode);
+  }
+
+  // Timeline HTML for one account, standalone (used by the report, where
+  // there's no drawer open for every account being reported on).
+  function timelineHtmlFor(acct, f, mode) {
+    const all = buildThreads(acct, f);
+    const list = mode === "all" ? all : all.filter((th) => th.flags.size);
+    return threadsToHtml(list, mode);
   }
 
   const closeDrawer = () => { $("drawer").hidden = true; $("report").hidden = true; $("d-bg").hidden = true; };
@@ -880,19 +916,78 @@
     XLSX.writeFile(wb, `${name}_${f.from}_to_${f.to}.xlsx`);
   }
 
-  function openReport() {
-    const f = filters();
-    $("r-title").textContent = `${$("d-name").textContent} — Customer Report`;
-    $("r-sub").textContent = `${$("d-sub").textContent} · generated ${new Date().toLocaleString()}`;
-    $("r-kpis").innerHTML = stripPoints($("d-kpis").innerHTML);
-    const trends = buildTrends(drawerAcct, f);
-    $("r-summary").innerHTML = trends.summary;
-    $("r-trends").innerHTML = trends.grid;
-    $("r-timeline").innerHTML = stripPoints($("d-timeline").innerHTML);
+  // One account's full report content (no points, account-team-facing).
+  // `detail` is "detailed" (KPIs + summary charts + breakdown charts + case
+  // timeline) or "condensed" (KPIs + summary charts only).
+  function buildAccountSection(acct, f, detail) {
+    const info = accountInfo(acct, f);
+    const name = info ? info.name : acct;
+    const sub = info ? `${info.region} · ${info.subregion} · ${monthLabel(f.from)} – ${monthLabel(f.to)}` : monthLabel(f.from) + " – " + monthLabel(f.to);
+    const kpis = stripPoints(accountKpisHtml(acct, f));
+    const trends = buildTrends(acct, f);
 
+    let html = `
+      <header class="r-head"><h1>${esc(name)} — Customer Report</h1><p class="meta">${esc(sub)} · generated ${new Date().toLocaleString()}</p></header>
+      <div class="grid mini">${kpis}</div>
+      <div class="trend-grid">${trends.summary}</div>
+    `;
+    if (detail === "detailed") {
+      const timeline = stripPoints(timelineHtmlFor(acct, f, "signals"));
+      html += `<div class="trend-grid">${trends.grid}</div><h2>Case timeline</h2><ol class="timeline">${timeline}</ol>`;
+    }
+    return html;
+  }
+
+  function showReport(html) {
+    $("r-sections").innerHTML = html;
     $("drawer").hidden = true;
+    $("d-bg").hidden = false;
     $("report").hidden = false;
     $("report").scrollTop = 0;
+  }
+
+  // Single account, from the drawer's "Generate report" button.
+  function openReport() {
+    const f = filters();
+    showReport(`<section class="report-section">${buildAccountSection(drawerAcct, f, "detailed")}</section>`);
+  }
+
+  // Multiple accounts, from the Report tab: one PDF, one section per
+  // account, each starting on its own page when printed.
+  function openMultiReport(accts, detail) {
+    const f = filters();
+    const html = accts.map((acct) => `<section class="report-section">${buildAccountSection(acct, f, detail)}</section>`).join("");
+    showReport(html);
+  }
+
+  // ---------------- Report tab: pick any accounts, generate one combined PDF ----------------
+  const rgSelected = new Set();
+  let rgVisibleKeys = [];
+  let rgShownCount = 0, rgVisibleCount = 0;
+
+  function updateRgCount() {
+    $("rg-count").textContent = `${rgSelected.size.toLocaleString()} selected · showing ${rgVisibleCount.toLocaleString()} of ${rgShownCount.toLocaleString()}`;
+  }
+
+  function renderReportGen() {
+    const f = filters();
+    $("rg-period").textContent = `${monthLabel(f.from)} – ${monthLabel(f.to)}`;
+    const list = heatCompute(f, "account", true); // true: ignore any Heat map drill-down, always show every account
+    const sq = keyOf($("rg-search").value);
+    const shown = sq ? list.filter((e) => keyOf(e.label).includes(sq)) : list;
+    const cap = 300;
+    const visible = shown.slice(0, cap);
+    rgVisibleKeys = visible.map((e) => e.key);
+    rgShownCount = shown.length; rgVisibleCount = visible.length;
+    updateRgCount();
+    $("rg-list").innerHTML = visible.map((e) => `
+      <label class="rg-row">
+        <input type="checkbox" class="rg-check" data-rgacct="${esc(e.key)}" ${rgSelected.has(e.key) ? "checked" : ""}>
+        <span class="rg-name">${esc(e.label)}</span>
+        <span class="meta">${esc(e.region)}</span>
+        ${e.points ? `<span class="meta">${Math.round(e.points).toLocaleString()} pts</span>` : ""}
+      </label>
+    `).join("") || `<p class="meta">No accounts match.</p>`;
   }
 
   // ---------------- tabs & wiring ----------------
@@ -910,7 +1005,9 @@
   function renderCurrent() {
     if (!DB) return;
     try {
-      if (currentTab === "heat") renderHeat(); else if (EXPLORERS[currentTab]) renderExplorer(currentTab);
+      if (currentTab === "heat") renderHeat();
+      else if (currentTab === "report") renderReportGen();
+      else if (EXPLORERS[currentTab]) renderExplorer(currentTab);
     } catch (e) { console.error(e); notice(`<strong>Something went wrong drawing this view:</strong> ${esc(e.message)}`, true); }
   }
   function renderAll() {
@@ -947,8 +1044,20 @@
     $("d-close").addEventListener("click", closeDrawer);
     $("d-report").addEventListener("click", openReport);
     $("d-excel").addEventListener("click", exportExcel);
-    $("r-back").addEventListener("click", () => { $("report").hidden = true; $("drawer").hidden = false; });
+    $("r-back").addEventListener("click", closeDrawer);
     $("r-pdf").addEventListener("click", () => window.print());
+    $("rg-search").addEventListener("input", renderReportGen);
+    $("rg-list").addEventListener("change", (e) => {
+      const cb = e.target.closest(".rg-check"); if (!cb) return;
+      if (cb.checked) rgSelected.add(cb.dataset.rgacct); else rgSelected.delete(cb.dataset.rgacct);
+      updateRgCount();
+    });
+    $("rg-select-all").addEventListener("click", () => { rgVisibleKeys.forEach((k) => rgSelected.add(k)); renderReportGen(); });
+    $("rg-clear").addEventListener("click", () => { rgSelected.clear(); renderReportGen(); });
+    $("rg-generate").addEventListener("click", () => {
+      if (!rgSelected.size) return;
+      openMultiReport([...rgSelected], $("rg-detail").value);
+    });
     $("d-mode").addEventListener("change", () => { if (drawerAcct) renderThreads(drawerAcct, filters()); });
     $("d-bg").addEventListener("click", closeDrawer);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });

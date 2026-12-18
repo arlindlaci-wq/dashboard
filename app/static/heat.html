@@ -26,6 +26,7 @@
   <button role="tab" data-tab="surveys">Surveys</button>
   <button role="tab" data-tab="jira">Jira</button>
   <button role="tab" data-tab="heat">Heat map</button>
+  <button role="tab" data-tab="report">Report</button>
 </nav>
 
 <main>
@@ -88,6 +89,26 @@
       <p class="meta" id="hm-more"></p>
     </section>
   </div>
+
+  <div class="tab-panel" data-panel="report" hidden>
+    <section class="card controls">
+      <label>Detail
+        <select id="rg-detail">
+          <option value="detailed" selected>Detailed</option>
+          <option value="condensed">Condensed</option>
+        </select>
+      </label>
+      <span class="meta" id="rg-period"></span>
+      <input id="rg-search" type="search" placeholder="Find account…" aria-label="Find account">
+      <span class="meta" id="rg-count"></span>
+      <button class="btn" id="rg-select-all" type="button">Select all shown</button>
+      <button class="btn" id="rg-clear" type="button">Clear selection</button>
+      <button class="btn primary" id="rg-generate" type="button">Generate report</button>
+    </section>
+    <section class="card">
+      <div class="rg-list" id="rg-list"></div>
+    </section>
+  </div>
 </main>
 
 <div class="drawer-bg" id="d-bg" hidden></div>
@@ -119,17 +140,7 @@
     <button class="btn" id="r-back">← Back</button>
     <button class="btn primary" id="r-pdf">Export as PDF</button>
   </div>
-  <div class="report-doc">
-    <header class="r-head">
-      <h1 id="r-title"></h1>
-      <p class="meta" id="r-sub"></p>
-    </header>
-    <div class="grid mini" id="r-kpis"></div>
-    <div class="trend-grid" id="r-summary"></div>
-    <div class="trend-grid" id="r-trends"></div>
-    <h2>Case timeline</h2>
-    <ol class="timeline" id="r-timeline"></ol>
-  </div>
+  <div class="report-doc" id="r-sections"></div>
 </aside>
 
 <template id="explorer">
