@@ -930,10 +930,14 @@
       <header class="r-head"><h1>${esc(name)} — Customer Report</h1><p class="meta">${esc(sub)} · generated ${new Date().toLocaleString()}</p></header>
       <div class="grid mini">${kpis}</div>
       <div class="trend-grid">${trends.summary}</div>
+      <div class="trend-grid">${trends.grid}</div>
     `;
+    // Condensed stops at the chart dashboard above -- the full picture an
+    // account manager needs, one page's worth, without the granular
+    // case-by-case history. Detailed adds that history below.
     if (detail === "detailed") {
       const timeline = stripPoints(timelineHtmlFor(acct, f, "signals"));
-      html += `<div class="trend-grid">${trends.grid}</div><h2>Case timeline</h2><ol class="timeline">${timeline}</ol>`;
+      html += `<h2>Case timeline</h2><ol class="timeline">${timeline}</ol>`;
     }
     return html;
   }
