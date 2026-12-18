@@ -801,21 +801,24 @@
       escMonths.push({ month: x.month });
     }
 
-    // One combined, at-a-glance chart: raw counts (no points) for the five
-    // things that matter most, all on the same timeline.
-    const summaryCats = ["New cases", "Escalations", "Low surveys", "Engs", "RMEs"];
-    const summaryColors = {
-      "New cases": "var(--accent)", Escalations: "var(--sig-esc)", "Low surveys": "var(--sig-low)",
-      Engs: "var(--sig-jira)", RMEs: "var(--sig-aged)",
+    // Two at-a-glance charts, side by side, raw counts (no points): case
+    // volume is typically much larger than the risk signals, so it gets its
+    // own scale rather than drowning everything else out on a shared one.
+    const newCasesChart = trendChart("New cases", cases.map((x) => ({ month: x.month })), months,
+      ["New cases"], () => "New cases", () => "var(--accent)", false);
+
+    const riskCats = ["Escalations", "Low surveys", "Engs", "RMEs"];
+    const riskColors = {
+      Escalations: "var(--sig-esc)", "Low surveys": "var(--sig-low)", Engs: "var(--sig-jira)", RMEs: "var(--sig-aged)",
     };
-    const summaryRows = [
-      ...cases.map((x) => ({ month: x.month, cat: "New cases" })),
+    const riskRows = [
       ...escMonths.map((x) => ({ month: x.month, cat: "Escalations" })),
       ...surveys.filter((x) => x.min <= f.low).map((x) => ({ month: x.month, cat: "Low surveys" })),
       ...jiras.filter((x) => !isRme(x)).map((x) => ({ month: x.month, cat: "Engs" })),
       ...jiras.filter(isRme).map((x) => ({ month: x.month, cat: "RMEs" })),
     ];
-    const summary = trendChart("Account summary", summaryRows, months, summaryCats, (x) => x.cat, (s) => summaryColors[s]);
+    const riskChart = trendChart("Risk signals", riskRows, months, riskCats, (x) => x.cat, (s) => riskColors[s]);
+    const summary = newCasesChart + riskChart;
 
     // Detailed breakdowns, one signal per chart.
     const prioStacks = ["P1", "P2", "P3", "P4", "Not set"];
