@@ -789,7 +789,35 @@
     const mine = (list) => list.filter((x) => x.acct === acct && x.month >= f.from && x.month <= f.to);
     const months = DB.months.filter((mo) => mo >= f.from && mo <= f.to);
     const cases = mine(DB.cases), escs = mine(DB.esc), jiras = mine(DB.jira), surveys = mine(DB.surveys);
+    const isRme = (x) => x.kind.startsWith("RME");
 
+    // Escalations: a case counts once, in the month it first escalated
+    // (matching how the "Escalated" KPI elsewhere counts them).
+    const seen = new Set();
+    const escMonths = [];
+    for (const x of [...escs].sort((a, b) => a.t - b.t)) {
+      if (seen.has(x.case)) continue;
+      seen.add(x.case);
+      escMonths.push({ month: x.month });
+    }
+
+    // One combined, at-a-glance chart: raw counts (no points) for the five
+    // things that matter most, all on the same timeline.
+    const summaryCats = ["New cases", "Escalations", "Low surveys", "Engs", "RMEs"];
+    const summaryColors = {
+      "New cases": "var(--accent)", Escalations: "var(--sig-esc)", "Low surveys": "var(--sig-low)",
+      Engs: "var(--sig-jira)", RMEs: "var(--sig-aged)",
+    };
+    const summaryRows = [
+      ...cases.map((x) => ({ month: x.month, cat: "New cases" })),
+      ...escMonths.map((x) => ({ month: x.month, cat: "Escalations" })),
+      ...surveys.filter((x) => x.min <= f.low).map((x) => ({ month: x.month, cat: "Low surveys" })),
+      ...jiras.filter((x) => !isRme(x)).map((x) => ({ month: x.month, cat: "Engs" })),
+      ...jiras.filter(isRme).map((x) => ({ month: x.month, cat: "RMEs" })),
+    ];
+    const summary = trendChart("Account summary", summaryRows, months, summaryCats, (x) => x.cat, (s) => summaryColors[s]);
+
+    // Detailed breakdowns, one signal per chart.
     const prioStacks = ["P1", "P2", "P3", "P4", "Not set"];
     const casesChart = trendChart("New cases by priority", cases, months, prioStacks,
       (x) => (prioStacks.includes(x.priority) ? x.priority : "Not set"),
@@ -805,20 +833,10 @@
       ? trendChart("Engineering (Jira) tickets", jiras, months, kindStacks, (x) => x.kind, (s, i) => KIND_COLORS[s] || PALETTE[i % PALETTE.length])
       : `<div class="card flat"><h2>Engineering (Jira) tickets</h2><p class="meta">No Jira tickets in this period.</p></div>`;
 
-    // Escalations: a case counts once, in the month it first escalated
-    // (matching how the "Escalated" KPI elsewhere counts them) — feed that
-    // as synthetic single-stack rows through the same chart renderer.
-    const seen = new Set();
-    const escMonths = [];
-    for (const x of [...escs].sort((a, b) => a.t - b.t)) {
-      if (seen.has(x.case)) continue;
-      seen.add(x.case);
-      escMonths.push({ month: x.month });
-    }
     const escChart = trendChart("Escalated cases", escMonths, months, ["Escalated cases"],
       () => "Escalated cases", () => "var(--sig-esc)", false);
 
-    return [casesChart, surveysChart, jiraChart, escChart].join("");
+    return { summary, grid: [casesChart, surveysChart, jiraChart, escChart].join("") };
   }
 
   // ---------------- Excel export (full detail, one sheet per signal) ----------------
@@ -864,7 +882,9 @@
     $("r-title").textContent = `${$("d-name").textContent} — Customer Report`;
     $("r-sub").textContent = `${$("d-sub").textContent} · generated ${new Date().toLocaleString()}`;
     $("r-kpis").innerHTML = stripPoints($("d-kpis").innerHTML);
-    $("r-trends").innerHTML = buildTrends(drawerAcct, f);
+    const trends = buildTrends(drawerAcct, f);
+    $("r-summary").innerHTML = trends.summary;
+    $("r-trends").innerHTML = trends.grid;
     $("r-timeline").innerHTML = stripPoints($("d-timeline").innerHTML);
 
     $("drawer").hidden = true;
