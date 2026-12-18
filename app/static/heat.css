@@ -99,14 +99,14 @@ main { grid-template-columns: minmax(0, 1fr); }
 tr.click { cursor: pointer; }
 .pivot td.cell { min-width: 3.2em; }
 .pivot th.num { white-space: nowrap; }
-#d-months { height: 140px; margin-top: 22px; }
-#d-months .seg.esc { background: var(--sig-esc); } #d-months .seg.p1 { background: var(--sig-p1); }
-#d-months .seg.aged { background: var(--sig-aged); } #d-months .seg.low { background: var(--sig-low); }
+.month-pts { height: 140px; margin-top: 22px; }
+.month-pts .seg.esc { background: var(--sig-esc); } .month-pts .seg.p1 { background: var(--sig-p1); }
+.month-pts .seg.aged { background: var(--sig-aged); } .month-pts .seg.low { background: var(--sig-low); }
 .tab-panel { display: grid; gap: 16px; }
 .tab-panel { grid-template-columns: minmax(0, 1fr); }
 .heatbar b { width: auto; min-width: 3.2em; white-space: nowrap; }
 .sig.jira { background: var(--sig-jira); }
-#d-months .seg.jira { background: var(--sig-jira); }
+.month-pts .seg.jira { background: var(--sig-jira); }
 .timeline li.jira { border-left-color: var(--sig-jira); }
 .timeline a { color: var(--accent); font-weight: 600; text-decoration: none; }
 
