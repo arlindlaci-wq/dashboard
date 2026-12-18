@@ -7,7 +7,7 @@ from datetime import datetime
 
 from app.jira import Jira, JiraError
 
-DEFAULT_JQL = 'project in (TH, ONCALL, RME) AND created >= "2026-05-01" ORDER BY created DESC'
+DEFAULT_JQL = 'project in (TH, ONCALL, RME) AND created >= "2025-08-01" ORDER BY created DESC'
 
 # Field names as they appear in Jira; the first one that exists on a ticket is used.
 ACCOUNT_FIELDS = ["SFDC Account Name", "Company Name", "Account Name", "Customer Name"]
